@@ -144,6 +144,7 @@ class TestUpdaterAndMacEngineHttp(unittest.TestCase):
             eng._mirror.capture_image = lambda: (eng._last_frame, {"ok": True, "video_size": "360x780"})  # type: ignore[method-assign]
 
             srv = LocalAiServer(eng, port=0, allow_tailscale=False)  # type: ignore[arg-type]
+            eng._ai_server = srv
             self.assertTrue(srv.start())
             port = srv._servers[0].server_address[1]
             base = f"http://127.0.0.1:{port}"
@@ -152,6 +153,11 @@ class TestUpdaterAndMacEngineHttp(unittest.TestCase):
                 self.assertEqual(c_st, 200)
                 self.assertTrue(st["v6_macos"])
                 self.assertEqual(st["macos_control_mode"], "mirroring")
+                self.assertGreater(int(st["media_port"]), 0)
+
+                c_hub, hub_st = ig_workflow._http_json(base, "GET", "/hub/api/state")
+                self.assertEqual(c_hub, 200)
+                self.assertTrue(hub_st["ok"])
 
                 c_tap, r_tap = ig_workflow._http_json(base, "POST", "/tap", {"x": 0.42, "y": 0.65})
                 self.assertEqual(c_tap, 200)

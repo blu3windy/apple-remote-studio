@@ -277,7 +277,11 @@ class MacRemoteEngine:
         media_port = 18766
         api_hosts = list(self._ai_server.bound_hosts) if self._ai_server else ["127.0.0.1"]
         if self._ai_server is not None and self._ai_server.lan_media is not None:
-            media_port = self._ai_server.lan_media.port or 18766
+            media_port = (
+                getattr(self._ai_server.lan_media, "bound_port", 0)
+                or getattr(self._ai_server.media_inbox, "lan_port", 0)
+                or 18766
+            )
         return {
             "ok": True,
             "version": APP_VERSION,
