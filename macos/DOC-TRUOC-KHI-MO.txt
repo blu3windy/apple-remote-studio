@@ -1,0 +1,19 @@
+HƯỚNG DẪN CÀI ĐẶT NHANH — APPLE REMOTE STUDIO (macOS)
+=====================================================
+
+1. Kéo biểu tượng "Apple Remote.app" thả vào thư mục "Applications".
+
+2. Lần đầu mở trên macOS:
+   - Mở Applications -> Chuột phải vào "Apple Remote" -> chọn "Open" -> bấm "Open"
+     (nếu macOS báo cảnh báo nhà phát triển chưa xác minh, vào System Settings -> Privacy & Security -> bấm "Open Anyway").
+
+3. Giao diện Apple Remote Studio sẽ tự mở ngay (không cần cài Python, Homebrew hay gõ lệnh):
+   - macOS 15+ (Apple Silicon): chọn "iPhone Mirroring (0đ)" -> bấm 2 nút bật quyền Accessibility & Screen Recording trong App.
+   - macOS 11-14 (Intel) hoặc nuôi nhiều iPhone khác Apple ID:
+     + Chọn "Điều Khiển Từ Xa" để điều khiển dàn iPhone cắm trên PC Windows qua Tailscale, HOẶC
+     + Cắm cục USB Bluetooth ESP32-S3 (~120k) để điều khiển trực tiếp không cần chung Apple ID.
+
+4. Tự động cập nhật từ GitHub:
+   - Bấm nút "⬆️ Update" ở góc trên cùng bên phải App bất cứ lúc nào để kéo bản mới nhất.
+   - Mọi dữ liệu & cấu hình kênh của bạn lưu an toàn tại:
+     ~/Library/Application Support/Apple Remote Studio/data/

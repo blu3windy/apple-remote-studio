@@ -830,6 +830,9 @@ async function applyUpdateUI() {
   const r = await api("/hub/api/update/apply", { method: "POST", body: JSON.stringify({}) });
   if (r.data?.ok) {
     toast("✅ " + (r.data.message || "Đã cập nhật xong!"));
+    if (r.data.restart_required) {
+      setTimeout(() => location.reload(), 2600);
+    }
     if (r.data.mode === "open_release" && r.data.release_url) {
       window.open(r.data.release_url, "_blank");
     }

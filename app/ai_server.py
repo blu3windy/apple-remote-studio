@@ -3,6 +3,7 @@ from __future__ import annotations
 import ctypes
 import io
 import json
+import os
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -767,6 +768,18 @@ class LocalAiServer:
                     repo = getattr(engine.config, "github_repo", "")
                     res = updater.apply_update(repo=repo)
                     self._send_json(200 if res.get("ok") else 500, res)
+                    if res.get("ok") and res.get("restart_required") and os.environ.get("APPLE_REMOTE_RUN_DIR"):
+                        run_entry = Path(os.environ["APPLE_REMOTE_RUN_DIR"]) / "app" / "macos_headless.py"
+                        if run_entry.is_file():
+                            def _self_reexec() -> None:
+                                import time as _t
+                                _t.sleep(0.9)
+                                try:
+                                    engine.shutdown()
+                                except Exception:
+                                    pass
+                                os.execv(sys.executable, [sys.executable, "-X", "utf8", str(run_entry)])
+                            threading.Thread(target=_self_reexec, daemon=True).start()
                     return
                 if parsed.path == "/hub/api/macos/mode":
                     if body.get("open_permission"):
