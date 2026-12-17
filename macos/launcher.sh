@@ -66,14 +66,11 @@ if ! agent_up; then
   fi
 fi
 
-# 3. Open Remote Studio UI cleanly (standalone Chrome --app window if Chrome installed, else default browser)
+# 3. Open Remote Studio UI cleanly via macOS LaunchServices (reuses existing Chrome = 0 extra RAM)
 [ -n "${APPLE_REMOTE_NO_OPEN:-}" ] && exit 0
 URL="http://127.0.0.1:$PORT/app"
-CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-if [ -x "$CHROME" ]; then
-  PROFILE="$SUP/chrome_app_profile"
-  mkdir -p "$PROFILE"
-  nohup "$CHROME" --app="$URL" --user-data-dir="$PROFILE" --window-size=1220,840 >/dev/null 2>&1 &
+if [ -d "/Applications/Google Chrome.app" ]; then
+  /usr/bin/open -a "Google Chrome" "$URL"
 else
   /usr/bin/open "$URL"
 fi

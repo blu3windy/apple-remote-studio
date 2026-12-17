@@ -107,6 +107,8 @@ class MacRemoteEngine:
         self._running: bool = False
         self._ux = None
         self._ux_decoder_active: str = "macos_native"
+        self._cached_usb_serials: list[str] = []
+        self._cached_usb_ts: float = 0.0
 
         mode_cfg = (getattr(config, "macos_control_mode", "mirroring") or "mirroring").strip().lower()
         if mode_cfg not in VALID_MACOS_MODES:
@@ -303,7 +305,7 @@ class MacRemoteEngine:
             "device_ble_address": self.config.ipad_ble_address,
             "device_usb_serial": self.config.ipad_usb_serial,
             "auto_usb_hotswap": bool(self.config.auto_usb_hotswap),
-            "usb_serials": extract_macos_apple_usb_serials(),
+            "usb_serials": self._get_cached_usb_serials(),
             "ble_isolated": bool(self.config.macos_control_mode in ("mirroring", "esp32_hid")),
             "device_profile": self.config.device_profile,
             "device_coords": DEVICE_PROFILES.get(self.config.device_profile, DEVICE_PROFILES["iphone"]),
@@ -341,6 +343,13 @@ class MacRemoteEngine:
             "app_logs": logs,
             "uxplay_tail": [],
         }
+
+    def _get_cached_usb_serials(self, ttl_sec: float = 8.0) -> list[str]:
+        now = time.monotonic()
+        if (now - self._cached_usb_ts) >= ttl_sec:
+            self._cached_usb_serials = extract_macos_apple_usb_serials()
+            self._cached_usb_ts = now
+        return list(self._cached_usb_serials)
 
     def get_bt_diagnostics_sync(self) -> dict[str, Any]:
         serials = extract_macos_apple_usb_serials()
