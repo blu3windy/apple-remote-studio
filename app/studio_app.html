@@ -1,0 +1,1391 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Remote Studio">
+<meta name="theme-color" content="#0a0e17">
+<link rel="manifest" href="/app/manifest.webmanifest">
+<link rel="apple-touch-icon" sizes="180x180" href="/app/icon-180.png">
+<link rel="icon" type="image/png" href="/app/icon-180.png">
+<title>Apple Remote Studio</title>
+<style>
+:root{
+  --bg:#0a0e17;--panel:#111827;--card:#162033;--card2:#0f172a;--line:#22304a;
+  --text:#f1f5f9;--muted:#94a3b8;--dim:#64748b;
+  --accent:#38bdf8;--accent2:#818cf8;--ok:#22c55e;--warn:#f59e0b;--err:#ef4444;--r:14px;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;line-height:1.45;padding-bottom:84px;-webkit-font-smoothing:antialiased}
+a{color:var(--accent);text-decoration:none}
+
+/* Topbar */
+.topbar{position:sticky;top:0;z-index:30;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:calc(9px + env(safe-area-inset-top,0px)) 16px 9px;background:rgba(10,14,23,.94);backdrop-filter:blur(16px);border-bottom:1px solid var(--line)}
+@media all and (display-mode:standalone){.topbar{padding-top:max(26px,calc(env(safe-area-inset-top,0px) + 8px))}}
+.ios-standalone .topbar{padding-top:max(26px,calc(env(safe-area-inset-top,0px) + 8px))}
+.brand{display:flex;align-items:center;gap:9px;min-width:0}
+.brand img{width:28px;height:28px;border-radius:8px;flex-shrink:0}
+.brand h1{margin:0;font-size:15px;font-weight:700;letter-spacing:-.2px;white-space:nowrap}
+.brand small{display:block;color:var(--muted);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:260px}
+.topbar .row{flex-wrap:nowrap;flex-shrink:0}
+@media(max-width:520px){.brand h1{font-size:14px}.brand small{max-width:170px}.topbar{padding-left:12px;padding-right:12px}}
+
+/* Pills */
+.pill{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:999px;font-size:11px;font-weight:700;background:#1e293b;color:#e2e8f0;border:1px solid var(--line);white-space:nowrap}
+.pill.ok{background:rgba(34,197,94,.14);color:#4ade80;border-color:rgba(34,197,94,.35)}
+.pill.info{background:rgba(56,189,248,.14);color:#7dd3fc;border-color:rgba(56,189,248,.35)}
+.pill.purple{background:rgba(129,140,248,.16);color:#c4b5fd;border-color:rgba(129,140,248,.38)}
+.pill.warn{background:rgba(245,158,11,.14);color:#fbbf24;border-color:rgba(245,158,11,.35)}
+.pill.err{background:rgba(239,68,68,.15);color:#fca5a5;border-color:rgba(239,68,68,.38)}
+
+/* Nav & Layout */
+.nav{display:flex;gap:8px;padding:10px 16px;overflow-x:auto;border-bottom:1px solid var(--line);background:var(--panel)}
+.nav button{border:1px solid var(--line);background:var(--card);color:var(--muted);padding:9px 16px;border-radius:11px;font-weight:700;font-size:13px;cursor:pointer;white-space:nowrap;transition:.12s}
+.nav button.active{background:linear-gradient(135deg,#0284c7,#4f46e5);color:#fff;border-color:transparent;box-shadow:0 4px 14px rgba(2,132,199,.28)}
+.wrap{max-width:1120px;margin:0 auto;padding:14px 14px}
+.grid2{display:grid;grid-template-columns:300px 1fr;gap:14px}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}
+@media(max-width:860px){.grid2{grid-template-columns:1fr}}
+
+/* Cards & Boxes */
+.box{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:15px;margin-bottom:12px}
+.box.hero{background:linear-gradient(180deg,#131e33 0%,#111827 100%);border-color:#2a3e61}
+.box h2{margin:0 0 10px;font-size:14.5px;font-weight:700;color:#f8fafc;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:11px;margin-bottom:8px;cursor:pointer;transition:.12s}
+.card.active{border-color:var(--accent);box-shadow:0 0 0 1px rgba(56,189,248,.38)}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.between{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+
+/* 3-Step Prep Strip */
+.prep-strip{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:0 0 12px}
+@media(max-width:680px){.prep-strip{grid-template-columns:1fr}}
+.prep-step{background:var(--card2);border:1px solid #1e2c45;border-radius:11px;padding:9px 11px;font-size:12px;color:#cbd5e1}
+.prep-step b{color:var(--accent);display:block;font-size:11px;margin-bottom:2px}
+
+/* Horizontal Pack Switcher */
+.hscroll{display:flex;gap:7px;overflow-x:auto;padding-bottom:6px;margin-bottom:8px;scrollbar-width:none}
+.hscroll::-webkit-scrollbar{display:none}
+.pack-chip{flex-shrink:0;display:flex;flex-direction:column;gap:2px;padding:7px 11px;border-radius:11px;background:var(--panel);border:1px solid var(--line);color:var(--muted);cursor:pointer;text-align:left;min-width:128px;max-width:190px}
+.pack-chip.active{background:rgba(56,189,248,.12);border-color:var(--accent);color:var(--text)}
+.pack-chip b{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:166px}
+.pack-chip span{font-size:10.5px;color:var(--muted)}
+
+/* Pipeline Stepper */
+.stepper{display:grid;grid-template-columns:repeat(5,1fr);gap:4px;margin:10px 0}
+.step{text-align:center;padding:5px 2px;border-radius:8px;font-size:10.5px;font-weight:700;background:#0d1424;color:var(--dim);border:1px solid #1b273e}
+.step.done{background:rgba(34,197,94,.12);color:#4ade80;border-color:rgba(34,197,94,.3)}
+.step.cur{background:linear-gradient(135deg,rgba(2,132,199,.35),rgba(79,70,229,.35));color:#e0f2fe;border-color:var(--accent)}
+
+/* 2x2 Status Matrix & KPI */
+.matrix{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin:9px 0}
+.tile{background:var(--card2);border:1px solid #1e2c45;border-radius:11px;padding:8px 9px;min-width:0}
+.tile .k{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.35px;color:var(--dim);margin-bottom:2px}
+.tile .v{font-size:12px;font-weight:700;color:var(--text);word-break:break-word}
+.tile .s{font-size:10.5px;color:var(--muted);margin-top:2px;word-break:break-word}
+.tile.ok{border-color:rgba(34,197,94,.32);background:rgba(34,197,94,.05)}
+.tile.warn{border-color:rgba(245,158,11,.35);background:rgba(245,158,11,.06)}
+.tile.info{border-color:rgba(56,189,248,.32);background:rgba(56,189,248,.05)}
+.tile.err{border-color:rgba(239,68,68,.38);background:rgba(239,68,68,.06)}
+
+.kpi4{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:8px 0}
+.kpi{background:var(--card2);border:1px solid #1e2c45;border-radius:10px;padding:7px 4px;text-align:center}
+.kpi b{display:block;font-size:14px;color:#fff}
+.kpi span{font-size:10px;color:var(--muted)}
+
+/* Inputs & Buttons */
+label{display:block;font-size:11.5px;font-weight:600;color:var(--muted);margin:7px 0 3px}
+input,select,textarea{width:100%;background:#090e1a;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:9px 11px;font-size:13px;font-family:inherit;outline:none}
+input:focus,select:focus,textarea:focus{border-color:var(--accent)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid var(--line);background:#1e293b;color:#f8fafc;padding:9px 14px;border-radius:11px;font-size:13px;font-weight:700;cursor:pointer;transition:.12s}
+.btn:hover{filter:brightness(1.08)}
+.btn:active{transform:scale(.98)}
+.btn.primary{background:linear-gradient(135deg,#0284c7,#2563eb);border-color:transparent;box-shadow:0 4px 14px rgba(37,99,235,.28)}
+.btn.ok{background:linear-gradient(135deg,#16a34a,#15803d);border-color:transparent}
+.btn.purple{background:linear-gradient(135deg,#7c3aed,#4f46e5);border-color:transparent}
+.btn.warn{background:#854d0e;border-color:#a16207}
+.btn.err{background:#b91c1c;border-color:#dc2626}
+.btn.big{width:100%;padding:12px 14px;font-size:14px;border-radius:12px}
+.btn.sm{padding:7px 11px;font-size:12px;border-radius:9px}
+.btn-grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.btn-grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+@media(max-width:640px){.btn-grid3{grid-template-columns:1fr}}
+.quick-chips{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:8px}
+.qchip{padding:8px 5px;border-radius:10px;border:1px solid var(--line);background:#0f172a;color:#cbd5e1;font-size:11.5px;font-weight:700;cursor:pointer;text-align:center}
+.qchip.on{background:rgba(34,197,94,.16);border-color:rgba(34,197,94,.45);color:#4ade80}
+
+/* Progress bar & Onboard Steps */
+.pbar{height:8px;background:#1e293b;border-radius:99px;overflow:hidden;margin:8px 0 10px}
+.pbar>i{display:block;height:100%;background:linear-gradient(90deg,#38bdf8,#22c55e);border-radius:99px;transition:.3s}
+.ob-step{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:8px 10px;background:var(--card2);border:1px solid #1b2840;border-radius:10px;font-size:12.5px}
+.ob-step.running{border-color:var(--accent);background:rgba(56,189,248,.08)}
+.ob-step.fail{border-color:rgba(239,68,68,.45);background:rgba(239,68,68,.08)}
+.ob-step.done{border-color:rgba(34,197,94,.28)}
+.ob-step .sub{display:block;font-size:11.5px;color:var(--muted);margin-top:2px;word-break:break-word}
+
+/* Checklist & Accordion */
+.check-item{display:flex;align-items:flex-start;gap:9px;padding:8px 10px;border-radius:10px;background:var(--card2);border:1px solid #1d293f;margin-bottom:6px;cursor:pointer}
+.check-item input[type=checkbox]{width:18px;height:18px;margin-top:1px;accent-color:var(--ok);cursor:pointer;flex-shrink:0}
+.check-item .tip{display:block;font-size:10.5px;color:var(--dim);margin-top:2px;font-weight:400}
+.check-item.done .lbl{text-decoration:line-through;color:var(--muted)}
+
+details.acc{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);margin-bottom:10px;overflow:hidden}
+details.acc summary{list-style:none;cursor:pointer;padding:12px 14px;font-size:13px;font-weight:700;color:#e2e8f0;display:flex;align-items:center;justify-content:space-between;gap:8px;user-select:none}
+details.acc summary::-webkit-details-marker{display:none}
+details.acc summary::after{content:"▾";color:var(--muted);font-size:12px;transition:.15s}
+details.acc[open] summary::after{transform:rotate(180deg)}
+details.acc .acc-body{padding:4px 14px 13px;border-top:1px solid #1a253b}
+
+/* Messages, Code, Images */
+.msg{padding:9px 11px;border-radius:10px;font-size:12.5px;margin:7px 0;border:1px solid var(--line);background:var(--card2)}
+.msg.ok{border-color:rgba(34,197,94,.38);color:#86efac;background:rgba(34,197,94,.08)}
+.msg.info{border-color:rgba(56,189,248,.38);color:#bae6fd;background:rgba(56,189,248,.08)}
+.msg.warn{border-color:rgba(245,158,11,.38);color:#fde68a;background:rgba(245,158,11,.08)}
+.msg.err{border-color:rgba(239,68,68,.42);color:#fca5a5;background:rgba(239,68,68,.09)}
+pre.code{background:#070a11;border:1px solid var(--line);border-radius:10px;padding:9px;font-size:12px;white-space:pre-wrap;word-break:break-word;color:#cbd5e1;margin:5px 0}
+.thumb{max-width:100%;max-height:220px;border-radius:10px;border:1px solid var(--line);display:block;margin-top:6px}
+.toast{position:fixed;left:50%;bottom:74px;transform:translateX(-50%);background:#0f172a;color:#fff;border:1px solid var(--accent);padding:10px 16px;border-radius:999px;font-size:13px;font-weight:600;z-index:99;display:none;box-shadow:0 10px 30px rgba(0,0,0,.55);max-width:92vw;text-align:center}
+
+/* Phone Bottom Navigation */
+.mob-bar{position:fixed;left:0;right:0;bottom:0;z-index:40;display:none;background:rgba(17,24,39,.96);backdrop-filter:blur(16px);border-top:1px solid var(--line);padding:6px 8px calc(6px + env(safe-area-inset-bottom))}
+.mob-bar button{flex:1;background:transparent;border:0;color:var(--muted);font-size:12px;font-weight:700;padding:8px 4px;border-radius:10px;cursor:pointer}
+.mob-bar button.active{color:var(--accent);background:rgba(56,189,248,.14)}
+.hidden{display:none!important}
+</style>
+</head>
+<body>
+<div class="topbar">
+  <div class="brand">
+    <img src="/app/icon-180.png" alt="icon">
+    <div>
+      <h1>Remote Studio <span style="font-size:10.5px;color:var(--accent)">v6.0</span></h1>
+      <small id="subInfo">Đang tải...</small>
+    </div>
+  </div>
+  <div class="row">
+    <span class="pill" id="vnClock">--:-- VN</span>
+    <button class="btn sm hidden" id="btnAutoUpdate" onclick="applyUpdateUI()" title="Cập nhật bản mới từ GitHub">⬆️ Update</button>
+    <button class="btn primary sm hidden" id="btnPwaInstall">⚡ Cài</button>
+    <button class="btn sm" id="btnRefresh" title="Làm mới">🔄</button>
+  </div>
+</div>
+
+<div class="nav" id="desktopNav"></div>
+<div class="wrap" id="appRoot"></div>
+<div class="mob-bar" id="mobileNav"></div>
+<div class="toast" id="toast"></div>
+
+<script>
+const BOOT = __STUDIO_BOOT_JSON__;
+const IS_PHONE = BOOT.client_mode === "phone";
+if (window.navigator.standalone || (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches)) {
+  document.documentElement.classList.add("ios-standalone");
+}
+
+function initialTab() {
+  if (IS_PHONE) return "phone_pack";
+  const h = (location.hash || "").replace("#", "").toLowerCase();
+  if (h === "setup" || h === "onboard" || h === "devices" || h === "install") return "setup";
+  if (h === "channels" || h === "audit") return "channels";
+  return "queue";
+}
+
+let STATE = null;
+let FLEET = [];
+let ACTIVE_TAB = initialTab();
+let EDIT_PACK = null;
+let LAST_LINT = null;
+let LAST_AUDIT = null;
+let LAST_ONBOARD_PF = null;
+let ONBOARD_FORM = { node: "work-iphone", platform: "tiktok", pin: "" };
+let ONBOARD_POLL_TIMER = null;
+let DEFERRED_PWA_PROMPT = null;
+
+const STAGE_META = {
+  pc_raw: { lbl: "PC Gốc", badge: "📦 PC Gốc", cls: "", idx: 0 },
+  preflight_ok: { lbl: "iOS-Safe", badge: "✅ iOS-Safe", cls: "info", idx: 1 },
+  photos_synced: { lbl: "Photos", badge: "📲 Đã vào Photos", cls: "info", idx: 2 },
+  draft_saved: { lbl: "Draft", badge: "📝 Đã lưu Draft", cls: "purple", idx: 3 },
+  ready_to_publish: { lbl: "Chờ đăng", badge: "⏰ Sẵn sàng đăng", cls: "ok", idx: 3 },
+  published: { lbl: "Đã đăng", badge: "🚀 Đã đăng", cls: "ok", idx: 4 },
+  blocked: { lbl: "Bị chặn", badge: "🚨 Đang lỗi", cls: "err", idx: 0 },
+};
+const AUDIO_META = {
+  baked_in_video: { lbl: "🎬 Nhạc sẵn video gốc", sub: "Giữ âm thanh gốc khi tải lên", cls: "ok" },
+  platform_pending: { lbl: "🎵 Chờ chọn nhạc Draft", sub: "Cần gắn Trending Audio trong app", cls: "warn" },
+  platform_added: { lbl: "✅ Đã gắn nhạc Draft", sub: "Đã chọn nhạc nền tảng trong Draft", cls: "ok" },
+};
+const STORY_META = {
+  none: { lbl: "Chưa lên kế hoạch", cls: "" },
+  pending: { lbl: "⏳ Chờ đăng Story", cls: "warn" },
+  posted: { lbl: "✅ Đã lên Story", cls: "info" },
+  posted_with_link: { lbl: "🔗 Story + Link Sticker", cls: "ok" },
+  highlight_saved: { lbl: "⭐ Đã lưu Highlight", cls: "ok" },
+};
+const TITLE_META = {
+  pending: { lbl: "Chưa kiểm duyệt", cls: "warn" },
+  lint_ok: { lbl: "✅ Chuẩn luật · Chờ dán", cls: "info" },
+  pasted_in_draft: { lbl: "✅ Đã dán vào Draft", cls: "ok" },
+  error: { lbl: "❌ Có lỗi tiêu đề", cls: "err" },
+};
+
+window.addEventListener("hashchange", () => {
+  if (!IS_PHONE) {
+    const next = initialTab();
+    if (next !== ACTIVE_TAB) switchTab(next);
+  }
+});
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  DEFERRED_PWA_PROMPT = e;
+  document.getElementById("btnPwaInstall").classList.remove("hidden");
+});
+document.getElementById("btnPwaInstall").onclick = async () => {
+  if (!DEFERRED_PWA_PROMPT) return;
+  DEFERRED_PWA_PROMPT.prompt();
+  await DEFERRED_PWA_PROMPT.userChoice;
+  DEFERRED_PWA_PROMPT = null;
+  document.getElementById("btnPwaInstall").classList.add("hidden");
+};
+document.getElementById("btnRefresh").onclick = () => {
+  if (IS_PHONE) { location.reload(); return; }
+  loadAll(true);
+};
+
+function toast(msg, ms = 2600) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.style.display = "block";
+  clearTimeout(window._tt);
+  window._tt = setTimeout(() => { el.style.display = "none"; }, ms);
+}
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+}
+function fmtNum(n) {
+  const x = Number(n || 0);
+  if (x >= 1000000) return (x / 1000000).toFixed(1) + "M";
+  if (x >= 1000) return (x / 1000).toFixed(1) + "K";
+  return String(x);
+}
+async function api(url, opts = {}) {
+  const res = await fetch(url, {
+    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+    ...opts,
+  });
+  const text = await res.text();
+  try { return { status: res.status, data: JSON.parse(text) }; }
+  catch { return { status: res.status, data: { ok: false, error: text } }; }
+}
+async function copyText(txt, label = "Nội dung") {
+  if (!txt) { toast("Chưa có nội dung để copy"); return; }
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(txt);
+      toast(`✅ Đã copy ${label}!`);
+      return;
+    } catch {}
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = txt;
+    ta.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;opacity:0.01;font-size:16px";
+    document.body.appendChild(ta);
+    ta.focus({ preventScroll: true });
+    ta.select();
+    ta.setSelectionRange(0, txt.length);
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    toast(ok ? `✅ Đã copy ${label}!` : "⚠️ Hãy giữ vào khung chữ để copy!");
+  } catch {
+    toast("⚠️ Hãy giữ vào khung chữ để copy!");
+  }
+}
+
+function buildNav() {
+  const tabs = IS_PHONE
+    ? [
+        { id: "phone_pack", label: "📦 Bài Đăng" },
+        { id: "phone_channel", label: "🇺🇸 IP & Kênh" },
+        { id: "phone_setup", label: "⚙️ Cài Đặt" },
+      ]
+    : [
+        { id: "setup", label: "📱 Cài Máy Mới" },
+        { id: "queue", label: "📦 Đăng Bài" },
+        { id: "channels", label: "📈 Kênh & Bio" },
+      ];
+  const dnav = document.getElementById("desktopNav");
+  const mnav = document.getElementById("mobileNav");
+  if (IS_PHONE) {
+    dnav.classList.add("hidden");
+    mnav.style.display = "flex";
+    mnav.innerHTML = tabs.map(t => `<button class="${ACTIVE_TAB===t.id?'active':''}" onclick="switchTab('${t.id}')">${t.label}</button>`).join("");
+  } else {
+    dnav.classList.remove("hidden");
+    mnav.style.display = "none";
+    dnav.innerHTML = tabs.map(t => `<button class="${ACTIVE_TAB===t.id?'active':''}" onclick="switchTab('${t.id}')">${t.label}</button>`).join("");
+  }
+}
+function switchTab(id) {
+  ACTIVE_TAB = id;
+  buildNav();
+  render();
+  window.scrollTo(0, 0);
+  if (!IS_PHONE && id === "setup") refreshFleet();
+}
+
+function ensureOnboardPolling() {
+  const running = !!(STATE?.onboard_running || STATE?.onboard_latest?.status === "running");
+  if (running && !ONBOARD_POLL_TIMER) {
+    ONBOARD_POLL_TIMER = setInterval(async () => {
+      const node = ONBOARD_FORM.node || "work-iphone";
+      const r = await api(`/hub/api/onboard_status?node=${encodeURIComponent(node)}`);
+      if (!r.data?.ok) return;
+      STATE.onboard_running = !!r.data.running;
+      STATE.onboard_running_node = r.data.running_node || "";
+      STATE.onboard_live_lines = r.data.live_lines || [];
+      if (r.data.latest) STATE.onboard_latest = r.data.latest;
+      if (ACTIVE_TAB === "setup" || ACTIVE_TAB === "phone_setup") render();
+      if (!r.data.running) {
+        clearInterval(ONBOARD_POLL_TIMER);
+        ONBOARD_POLL_TIMER = null;
+        await loadAll(false);
+        const st = STATE.onboard_latest?.status;
+        if (st === "completed") toast("🎉 Cài máy mới hoàn tất!");
+        else if (st === "needs_action") toast("⚠️ Cần bạn bấm thêm 1 bước trên điện thoại!");
+      }
+    }, 1500);
+  } else if (!running && ONBOARD_POLL_TIMER) {
+    clearInterval(ONBOARD_POLL_TIMER);
+    ONBOARD_POLL_TIMER = null;
+  }
+}
+
+async function loadAll(showMsg = false) {
+  const endpoint = IS_PHONE ? "/hub/api/phone_state" : "/hub/api/state";
+  const r = await api(endpoint);
+  if (!r.data || !r.data.ok) {
+    toast("Chưa kết nối được app PC: " + (r.data?.error || r.status));
+    return;
+  }
+  const isFirst = !STATE;
+  STATE = r.data;
+  const clockText = STATE.vn_time || "--:-- VN";
+  document.getElementById("vnClock").textContent = IS_PHONE ? clockText.split("·")[0].trim() : clockText;
+  if (IS_PHONE) {
+    const d = STATE.device || {};
+    document.getElementById("subInfo").textContent = `${d.name || BOOT.device_name} · ${d.airplay_window?'Đang chiếu':(d.mode==='charging'?'Đang sạc':'Sẵn sàng')}`;
+  } else {
+    const lb = STATE.local_bridge || {};
+    document.getElementById("subInfo").textContent = `${lb.device_name||'Chưa chọn máy'} · ${lb.airplay_window?'Đang chiếu':'Chờ kết nối'} · Phone: ${STATE.urls?.phone_app||''}`;
+    const packs = STATE.queue?.packs || [];
+    if (!EDIT_PACK && packs.length) {
+      EDIT_PACK = structuredClone(packs.find(p => p.id === STATE.queue.active_pack_id) || packs[0]);
+    } else if (EDIT_PACK?.id) {
+      const fresh = packs.find(p => p.id === EDIT_PACK.id);
+      if (fresh) EDIT_PACK = structuredClone(fresh);
+    }
+    if (isFirst && ACTIVE_TAB === "setup") refreshFleet();
+  }
+  buildNav();
+  render();
+  ensureOnboardPolling();
+  if (isFirst) window.scrollTo(0, 0);
+  if (showMsg) toast("Đã làm mới!");
+}
+
+async function refreshFleet() {
+  const r = await api("/hub/api/fleet");
+  if (r.data?.ok) {
+    FLEET = r.data.nodes || [];
+    if (ACTIVE_TAB === "setup") render();
+  }
+}
+
+function render() {
+  const root = document.getElementById("appRoot");
+  if (!STATE) { root.innerHTML = '<div class="box">Đang tải Remote Studio...</div>'; return; }
+  if (IS_PHONE) {
+    if (ACTIVE_TAB === "phone_pack") return renderPhonePack(root);
+    if (ACTIVE_TAB === "phone_channel") return renderPhoneChannelIp(root);
+    return renderPhoneSetup(root);
+  }
+  if (ACTIVE_TAB === "setup") return renderPcSetup(root);
+  if (ACTIVE_TAB === "channels") return renderPcChannels(root);
+  return renderPcQueue(root);
+}
+
+// ==================== SHARED ACTIONS ====================
+
+async function toggleCheckItem(packId, itemId, done) {
+  const r = await api("/hub/api/checklist_toggle", { method: "POST", body: JSON.stringify({ pack_id: packId, item_id: itemId, done }) });
+  if (r.data?.ok) {
+    if (EDIT_PACK && EDIT_PACK.id === packId) EDIT_PACK.checklist = r.data.checklist;
+    await loadAll(false);
+  }
+}
+async function toggleDeviceSetupItem(nodeId, itemId, done) {
+  const r = await api("/hub/api/device_setup_toggle", { method: "POST", body: JSON.stringify({ node: nodeId, item_id: itemId, done }) });
+  if (r.data?.ok) { toast("✅ Đã lưu!"); await loadAll(false); }
+}
+async function toggleAccountField(handle, field, val) {
+  const r = await api("/hub/api/account_toggle", { method: "POST", body: JSON.stringify({ handle, updates: { [field]: val } }) });
+  if (r.data?.ok) { toast(`✅ Đã lưu @${handle}`); await loadAll(false); }
+}
+async function checkBioLinkLive(handle) {
+  toast(`🔗 Đang kiểm Link Bio @${handle}...`);
+  const r = await api("/hub/api/bio_check", { method: "POST", body: JSON.stringify({ handle }) });
+  await loadAll(false);
+  toast(r.data?.ok ? `✅ Bio @${handle} SỐNG (${r.data.status_code})!` : `❌ Bio @${handle} lỗi: ${r.data?.error || r.data?.status_code || 'Offline'}`);
+}
+async function phoneSelectPack(id) {
+  const r = await api("/hub/api/queue/active", { method: "POST", body: JSON.stringify({ id }) });
+  if (r.data?.ok) await loadAll(false);
+}
+async function quickPackUpdate(packId, updates, msg) {
+  const r = await api("/hub/api/pack_progress", { method: "POST", body: JSON.stringify({ pack_id: packId, updates }) });
+  if (r.data?.ok) { toast(msg || "✅ Đã lưu!"); await loadAll(false); }
+  else toast("❌ Lỗi: " + (r.data?.error || ""));
+}
+
+function renderOnboardStepsHtml(ob, running) {
+  if (!ob) return "";
+  const steps = ob.steps || [];
+  const doneCnt = steps.filter(s => ["pass", "fixed", "skipped"].includes(s.status)).length;
+  const pct = steps.length ? Math.round((doneCnt / steps.length) * 100) : 0;
+  const stMap = {
+    running: { txt: "⏳ ĐANG CHẠY", cls: "info" },
+    completed: { txt: "✅ HOÀN TẤT", cls: "ok" },
+    needs_action: { txt: "⚠️ CẦN BẠN BẤM", cls: "warn" },
+    cancelled: { txt: "⏹ ĐÃ DỪNG", cls: "" },
+    failed: { txt: "❌ LỖI", cls: "err" },
+  };
+  const badge = stMap[running ? "running" : (ob.status || "")] || { txt: (ob.status || "").toUpperCase(), cls: "" };
+  const devSummary = [
+    ob.device?.name || ob.device?.model,
+    ob.device?.ios_version ? ("iOS " + ob.device.ios_version) : "",
+    ob.network?.us_city ? ("🇺🇸 " + ob.network.us_city) : "",
+  ].filter(Boolean).join(" · ");
+
+  return `
+    <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--line)">
+      <div class="between">
+        <div style="font-size:13px;font-weight:700">Tiến độ cài máy: ${doneCnt}/${steps.length} bước (${pct}%)</div>
+        <span class="pill ${badge.cls}">${badge.txt}</span>
+      </div>
+      ${devSummary ? `<div style="font-size:12px;color:var(--muted);margin-top:3px">${esc(devSummary)} · ${esc(ob.updated_at || "")}</div>` : ""}
+      <div class="pbar"><i style="width:${running ? Math.max(12, pct) : pct}%"></i></div>
+      ${ob.action_required ? `<div class="msg ${ob.status==='cancelled'?'warn':'err'}"><b>👉 Việc cần làm:</b> ${esc(ob.action_required)}</div>` : ""}
+      <div style="display:grid;gap:6px;margin-top:8px">
+        ${steps.map(st => {
+          const ic = st.status==='pass'||st.status==='fixed'?'✅':(st.status==='warn'?'⚠️':(st.status==='fail'?'❌':(st.status==='running'?'⏳':(st.status==='skipped'?'⏭️':'⬜'))));
+          const cls = st.status==='running'?'running':(st.status==='fail'?'fail':(['pass','fixed'].includes(st.status)?'done':''));
+          return `<div class="ob-step ${cls}">
+            <div style="min-width:0;flex:1">
+              <b>${ic} ${esc(st.title || st.id)}</b>
+              ${st.detail ? `<span class="sub">${esc(st.detail)}</span>` : ""}
+            </div>
+            <span style="color:var(--dim);font-size:11px;white-space:nowrap">${st.duration_ms ? (st.duration_ms < 1000 ? st.duration_ms+'ms' : (st.duration_ms/1000).toFixed(1)+'s') : ''}</span>
+          </div>`;
+        }).join("")}
+      </div>
+    </div>`;
+}
+
+// ==================== PHONE MINI APP (3 SIMPLE TABS) ====================
+
+function renderPhonePack(root) {
+  const packs = STATE.packs || [];
+  const p = STATE.active_pack;
+  const files = STATE.media?.files || [];
+  const scName = (STATE.device?.profile === "ipad") ? "Get media" : "sync Media";
+  const scUrl = "shortcuts://run-shortcut?name=" + encodeURIComponent(scName);
+
+  const switcherHtml = packs.length > 1 ? `
+    <div class="hscroll">
+      ${packs.map(item => {
+        const sm = STAGE_META[item.stage || "pc_raw"] || STAGE_META.pc_raw;
+        return `<button class="pack-chip ${p && item.id===p.id?'active':''}" onclick="phoneSelectPack('${esc(item.id)}')">
+          <b>${esc(item.title || item.id)}</b>
+          <span>${sm.badge} · @${esc(item.account)}</span>
+        </button>`;
+      }).join("")}
+    </div>` : "";
+
+  if (!p) {
+    root.innerHTML = `${switcherHtml}
+      <div class="box">
+        <h2>📦 Chưa Có Bài Chờ</h2>
+        <div class="msg">Bạn vẫn có thể hút ${files.length} file đang chờ từ máy tính & copy Clipboard bên dưới.</div>
+        <div style="display:grid;gap:8px;margin-top:10px">
+          <a class="btn primary big" href="${scUrl}">⬇️ Tải Media Vào Photos (${files.length} file)</a>
+          <button class="btn ok big" onclick="copyText(STATE.ig_caption,'Clipboard')">📋 Copy Caption / Clipboard</button>
+        </div>
+      </div>`;
+    return;
+  }
+
+  const stKey = p.stage || "pc_raw";
+  const stMeta = STAGE_META[stKey] || STAGE_META.pc_raw;
+  const audKey = p.audio_source || (p.audio_mode === "ig_native_trending" ? "platform_pending" : "baked_in_video");
+  const audMeta = AUDIO_META[audKey] || AUDIO_META.baked_in_video;
+  const stoKey = p.story_status || "none";
+  const stoMeta = STORY_META[stoKey] || STORY_META.none;
+  const tr = p.traffic || {};
+  const steps = ["PC", "Safe", "Photos", "Draft", "Đăng"];
+  const items = p.checklist || [];
+  const doneChk = items.filter(i => i.done).length;
+  const acctRec = (STATE.accounts?.[p.account]?.record) || {};
+  const storyLinkEff = p.story_link || acctRec.bio_link || "";
+  const isDual = p.platform === "dual";
+  const mainCap = p.platform === "tiktok" ? STATE.tt_caption : STATE.ig_caption;
+  const mainCapLbl = p.platform === "tiktok" ? "Caption TikTok" : "Caption IG";
+
+  const mediaListHtml = files.length === 0
+    ? '<div class="msg">Chưa có file trong hàng đợi.</div>'
+    : files.map(f => {
+        const isImg = (f.mime || "").startsWith("image/");
+        return `<div style="padding:8px 0;border-bottom:1px solid #1b273d">
+          <div class="between">
+            <div style="min-width:0;flex:1">
+              <div style="font-size:12.5px;font-weight:600;word-break:break-all">${isImg?'🖼️':'🎬'} ${esc(f.filename)}</div>
+              <div style="font-size:11px;color:var(--muted)">${(f.size/1024/1024).toFixed(2)} MB</div>
+            </div>
+            <a class="btn primary sm" href="${esc(f.url)}?dl=1">Tải</a>
+          </div>
+          ${isImg ? `<img class="thumb" style="max-height:130px" src="${esc(f.url)}" alt="">` : ''}
+        </div>`;
+      }).join("");
+
+  root.innerHTML = `
+    ${switcherHtml}
+    <div class="box hero">
+      <div class="between">
+        <span class="pill ${stMeta.cls}">${stMeta.badge}</span>
+        <span class="pill ok">@${esc(p.account)}</span>
+      </div>
+      <div style="font-size:15px;font-weight:700;margin:8px 0 3px">${esc(p.title || p.caption_line1)}</div>
+      <div style="font-size:11.5px;color:var(--muted)">
+        ${p.scheduled_time_vn ? `⏰ ${esc(p.scheduled_time_vn)} · ` : ''}${audMeta.lbl}
+      </div>
+
+      <div class="stepper">
+        ${steps.map((s, i) => `<div class="step ${i<stMeta.idx?'done':(i===stMeta.idx?'cur':'')}">${i<stMeta.idx?'✓ ':''}${s}</div>`).join("")}
+      </div>
+
+      ${p.handoff_note ? `<div class="msg info">💬 ${esc(p.handoff_note)}</div>` : ''}
+
+      <div style="display:grid;gap:8px;margin-top:10px">
+        <a class="btn primary big" href="${scUrl}">⬇️ Tải Media Vào Photos (${files.length} file)</a>
+        ${isDual ? `
+          <div class="btn-grid2">
+            <button class="btn ok" onclick="copyText(STATE.ig_caption,'Caption IG')">📋 Copy IG</button>
+            <button class="btn purple" onclick="copyText(STATE.tt_caption,'Caption TikTok')">🎵 Copy TikTok</button>
+          </div>` : `
+          <button class="btn ok big" onclick="copyText(STATE.active_pack?.platform==='tiktok'?STATE.tt_caption:STATE.ig_caption,'${mainCapLbl}')">📋 Copy ${mainCapLbl}</button>`}
+        ${STATE.clipboard_text && STATE.clipboard_text !== mainCap ? `<button class="btn purple big" onclick="copyText(STATE.clipboard_text,'Clipboard PC')">📋 Copy Clipboard PC</button>` : ''}
+      </div>
+
+      <div class="quick-chips">
+        <button class="qchip ${stKey==='draft_saved'||stKey==='ready_to_publish'?'on':''}" onclick="quickPackUpdate('${esc(p.id)}',{stage:'draft_saved'},'📝 Đã đánh dấu Lưu Draft!')">📝 Đã Draft</button>
+        <button class="qchip ${stoKey==='posted_with_link'||stoKey==='highlight_saved'?'on':''}" onclick="quickPackUpdate('${esc(p.id)}',{story_status:'posted_with_link',story_link:'${esc(storyLinkEff)}'},'📲 Đã cập nhật Story!')">📲 Đã Story</button>
+        <button class="qchip ${stKey==='published'?'on':''}" onclick="quickPackUpdate('${esc(p.id)}',{stage:'published'},'🚀 Đã đánh dấu ĐÃ ĐĂNG!')">🚀 Đã Đăng</button>
+      </div>
+    </div>
+
+    <details class="acc">
+      <summary><span>✅ Checklist bài này</span><span class="pill ${doneChk===items.length?'ok':'warn'}">${doneChk}/${items.length}</span></summary>
+      <div class="acc-body" style="padding-top:8px">
+        ${items.map(c => `
+          <label class="check-item ${c.done?'done':''}">
+            <input type="checkbox" ${c.done?'checked':''} onchange="toggleCheckItem('${esc(p.id)}','${esc(c.id)}',this.checked)">
+            <span class="lbl" style="font-size:12.5px">${esc(c.text)}</span>
+          </label>`).join("")}
+      </div>
+    </details>
+
+    <details class="acc">
+      <summary><span>📁 File Media (${files.length}) & Caption</span></summary>
+      <div class="acc-body">
+        ${mediaListHtml}
+        <label style="margin-top:10px">Xem trước Caption</label>
+        <pre class="code">${esc(mainCap || '(trống)')}</pre>
+        ${p.audio_track ? `<button class="btn sm" style="margin-top:6px" onclick="copyText(STATE.active_pack?.audio_track,'Tên nhạc')">🎶 Copy nhạc: ${esc(p.audio_track)}</button>` : ''}
+      </div>
+    </details>
+
+    <details class="acc">
+      <summary><span>📈 Cập Nhật Traffic Bài Này</span><span class="pill">${fmtNum(tr.views)} views</span></summary>
+      <div class="acc-body" style="padding-top:8px">
+        <div class="kpi4">
+          <div class="kpi"><b>${fmtNum(tr.views)}</b><span>Views</span></div>
+          <div class="kpi"><b>${fmtNum(tr.likes)}</b><span>Likes</span></div>
+          <div class="kpi"><b>${fmtNum(tr.link_clicks)}</b><span>Clicks</span></div>
+          <div class="kpi"><b>${tr.us_pct!=null?tr.us_pct+'%':'--'}</b><span>% Mỹ</span></div>
+        </div>
+        <div class="row" style="margin-top:6px">
+          <input id="ph_views" type="number" style="flex:1;min-width:75px" value="${tr.views||0}" placeholder="Views">
+          <input id="ph_uspct" type="number" style="width:74px" value="${tr.us_pct??''}" placeholder="% US">
+          <input id="ph_clicks" type="number" style="width:74px" value="${tr.link_clicks||0}" placeholder="Clicks">
+          <button class="btn primary sm" onclick="savePhoneTraffic('${esc(p.id)}')">💾 Lưu</button>
+        </div>
+      </div>
+    </details>`;
+}
+
+async function savePhoneTraffic(packId) {
+  const views = Number(document.getElementById("ph_views")?.value || 0);
+  const usRaw = document.getElementById("ph_uspct")?.value;
+  const clicks = Number(document.getElementById("ph_clicks")?.value || 0);
+  const us_pct = usRaw === "" ? null : Number(usRaw);
+  const status = (us_pct != null && us_pct >= 65) ? "us_clean" : ((us_pct != null && us_pct < 40) ? "non_us_skew" : "tracking");
+  await quickPackUpdate(packId, { traffic: { views, us_pct, link_clicks: clicks, status } }, "📈 Đã lưu Traffic!");
+}
+
+async function checkPhoneUsIp() {
+  const out = document.getElementById("ipCheckBox");
+  out.innerHTML = '<div class="msg">⏳ Đang kiểm tra IP & Múi giờ...</div>';
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "unknown";
+  try {
+    const res = await fetch("https://ipwho.is/", { cache: "no-store" });
+    const d = await res.json();
+    const isUS = (d.country_code || "").toUpperCase() === "US";
+    const isVN = (d.country_code || "").toUpperCase() === "VN";
+    out.innerHTML = `<div class="msg ${isUS?'ok':(isVN?'err':'warn')}">
+      <b>${isUS?'🇺🇸 SẠCH IP MỸ!':(isVN?'🚨 ĐANG RÒ IP VIỆT NAM!':'⚠️ IP NGOÀI MỸ')}</b><br>
+      IP: <code>${esc(d.ip)}</code> · ${esc(d.city)}, ${esc(d.region)} (${esc(d.country_code)})<br>
+      Múi giờ máy: <b>${esc(tz)}</b> (Múi giờ IP: <b>${esc(d.timezone?.id || '-')}</b>)
+    </div>`;
+  } catch (e) {
+    out.innerHTML = `<div class="msg warn">Không gọi được ipwho.is. Múi giờ máy: <b>${esc(tz)}</b></div>`;
+  }
+}
+
+function renderPhoneChannelIp(root) {
+  const d = STATE.device || {};
+  const accts = STATE.accounts || {};
+  const myNode = STATE.node_id || ((d.profile === "ipad") ? "home-ipad" : "work-iphone");
+  const handles = Object.keys(accts).sort((a, b) => (accts[a]?.record?.node === myNode ? 0 : 1) - (accts[b]?.record?.node === myNode ? 0 : 1) || a.localeCompare(b));
+
+  root.innerHTML = `
+    <div class="box hero">
+      <h2>🇺🇸 Kiểm Tra IP Mỹ & Kết Nối</h2>
+      <div class="row" style="margin-bottom:10px">
+        <span class="pill ${d.hid_subscribed>0?'ok':'warn'}">🔵 Điều khiển: ${d.hid_subscribed>0?'ĐÃ NỐI':'CHƯA NỐI'}</span>
+        <span class="pill ${d.airplay_window?'ok':''}">📺 Màn hình: ${d.airplay_window?'ĐANG CHIẾU':'CHỜ'}</span>
+      </div>
+      <button class="btn primary big" onclick="checkPhoneUsIp()">🔍 Check IP Mỹ & Múi Giờ Ngay</button>
+      <div id="ipCheckBox" style="margin-top:6px"></div>
+    </div>
+    ${handles.map(h => {
+      const a = accts[h];
+      const rec = a.record || {};
+      const ts = rec.traffic_snapshot || {};
+      const bioCls = rec.bio_verified_ok === true ? "ok" : (rec.bio_verified_ok === false ? "err" : "warn");
+      const bioLbl = rec.bio_verified_ok === true ? `✅ Sống` : (rec.bio_verified_ok === false ? `❌ Lỗi` : "Chưa check");
+      return `<div class="box">
+        <div class="between">
+          <strong>@${esc(h)} ${rec.node===myNode?'<span class="pill ok">Máy này</span>':''}</strong>
+          <span class="pill ${bioCls}">Bio: ${bioLbl}</span>
+        </div>
+        ${rec.bio_link ? `
+          <div class="between" style="margin-top:8px">
+            <a href="${esc(rec.bio_link)}" style="font-size:12px;word-break:break-all">🔗 ${esc(rec.bio_link.replace(/^https?:\/\//,''))}</a>
+            <button class="btn primary sm" onclick="checkBioLinkLive('${esc(h)}')">Check</button>
+          </div>` : ''}
+        <div class="kpi4" style="margin-top:8px">
+          <div class="kpi"><b>${fmtNum(ts.followers)}</b><span>Follow</span></div>
+          <div class="kpi"><b>${fmtNum(ts.views_7d)}</b><span>Views 7d</span></div>
+          <div class="kpi"><b>${ts.us_audience_pct!=null?ts.us_audience_pct+'%':'--'}</b><span>% Mỹ</span></div>
+          <div class="kpi"><b>${fmtNum(ts.link_clicks_7d)}</b><span>Bio Click</span></div>
+        </div>
+      </div>`;
+    }).join("")}`;
+}
+
+function renderPhoneSetup(root) {
+  const ds = STATE.device_setup || { items: [], done_count: 0, total_count: 0, node: "work-iphone" };
+  const accts = STATE.accounts || {};
+  const myNode = STATE.node_id || ds.node || "work-iphone";
+  const handles = Object.keys(accts).sort((a, b) => (accts[a]?.record?.node === myNode ? 0 : 1) - (accts[b]?.record?.node === myNode ? 0 : 1));
+  const links = STATE.shortcut_links || {};
+  const ob = STATE.onboard_latest;
+
+  root.innerHTML = `
+    ${(links.sync_media_url || links.sync_clipboard_url) ? `
+      <div class="box hero">
+        <h2><span>⚡ Cài Shortcut 1 Chạm</span><span class="pill ok">5 giây</span></h2>
+        <div style="display:grid;gap:8px">
+          ${links.sync_media_url ? `<a class="btn primary big" href="${esc(links.sync_media_url)}">📥 Cài Shortcut "sync Media"</a>` : ""}
+          ${links.sync_clipboard_url ? `<a class="btn purple big" href="${esc(links.sync_clipboard_url)}">📋 Cài Shortcut "Sync Clipboard"</a>` : ""}
+        </div>
+      </div>` : ""}
+
+    ${ob ? `<div class="box"><h2>🧭 Trạng Thái Cài Máy Từ PC</h2>${renderOnboardStepsHtml(ob, !!STATE.onboard_running)}</div>` : ""}
+
+    <details class="acc" open>
+      <summary><span>🔧 Cấu Hình Máy (${ds.done_count}/${ds.total_count})</span><span class="pill ${ds.ready?'ok':'warn'}">${ds.ready?'Đủ':'Thiếu'}</span></summary>
+      <div class="acc-body" style="padding-top:8px">
+        ${(ds.items || []).map(it => `
+          <label class="check-item ${it.done?'done':''}">
+            <input type="checkbox" ${it.done?'checked':''} onchange="toggleDeviceSetupItem('${esc(ds.node)}','${esc(it.id)}',this.checked)">
+            <div>
+              <span class="lbl" style="font-size:12.5px;font-weight:600">${it.required?'<b style="color:#f87171">*</b> ':''}${esc(it.label)}</span>
+              <span class="tip">${esc(it.tip||'')}</span>
+            </div>
+          </label>`).join("")}
+      </div>
+    </details>
+
+    <details class="acc">
+      <summary><span>🎛️ Setting Các Kênh IG / TikTok</span></summary>
+      <div class="acc-body" style="padding-top:8px">
+        ${handles.map(h => {
+          const rec = accts[h].record || {};
+          return `<div style="padding:8px 0;border-bottom:1px solid #1b2840">
+            <div style="font-weight:700;margin-bottom:6px">@${esc(h)}</div>
+            <label class="check-item ${rec.highest_quality_on?'done':''}"><input type="checkbox" ${rec.highest_quality_on?'checked':''} onchange="toggleAccountField('${esc(h)}','highest_quality_on',this.checked)"><span class="lbl">[IG] Upload chất lượng cao = ON</span></label>
+            <label class="check-item ${rec.tiktok_us_verified?'done':''}"><input type="checkbox" ${rec.tiktok_us_verified?'checked':''} onchange="toggleAccountField('${esc(h)}','tiktok_us_verified',this.checked)"><span class="lbl">[TikTok] Đã kiểm US sạch (Shop / $)</span></label>
+            <label class="check-item ${rec.tiktok_ai_label_default?'done':''}"><input type="checkbox" ${rec.tiktok_ai_label_default?'checked':''} onchange="toggleAccountField('${esc(h)}','tiktok_ai_label_default',this.checked)"><span class="lbl">[TikTok] Bật AI-generated content = ON</span></label>
+          </div>`;
+        }).join("")}
+      </div>
+    </details>`;
+}
+
+// ==================== PC TAB 1: CÀI MÁY MỚI (1-CLICK, ZERO CLI) ====================
+
+function syncOnboardForm() {
+  const n = document.getElementById("ob_node")?.value;
+  const p = document.getElementById("ob_platform")?.value;
+  const pin = document.getElementById("ob_pin")?.value;
+  if (n) ONBOARD_FORM.node = n;
+  if (p) ONBOARD_FORM.platform = p;
+  if (pin !== undefined) ONBOARD_FORM.pin = pin.trim();
+}
+
+async function runOnboardPreflightUI() {
+  syncOnboardForm();
+  toast("🔎 Đang kiểm tra cáp, Bluetooth & màn hình...");
+  const r = await api("/hub/api/onboard_preflight", { method: "POST", body: JSON.stringify({ node: ONBOARD_FORM.node }) });
+  LAST_ONBOARD_PF = r.data || { ok: false, error: "Không kết nối được Bridge" };
+  render();
+  toast(LAST_ONBOARD_PF.ready_for_onboard ? "✅ Máy đã sẵn sàng — bấm Bắt Đầu Cài!" : "⚠️ Xem mục báo đỏ bên dưới!");
+}
+
+async function startOnboardUI() {
+  syncOnboardForm();
+  toast("🚀 Đang bắt đầu cài máy tự động...");
+  const r = await api("/hub/api/onboard_start", {
+    method: "POST",
+    body: JSON.stringify({
+      node: ONBOARD_FORM.node,
+      platform: ONBOARD_FORM.platform,
+      pin: ONBOARD_FORM.pin,
+    }),
+  });
+  if (r.data?.ok) {
+    LAST_ONBOARD_PF = null;
+    STATE.onboard_running = true;
+    STATE.onboard_running_node = ONBOARD_FORM.node;
+    render();
+    ensureOnboardPolling();
+    setTimeout(() => loadAll(false), 700);
+  } else {
+    toast("⚠️ " + (r.data?.error || "Không chạy được"));
+  }
+}
+
+async function stopOnboardUI() {
+  toast("⏹ Đang dừng an toàn...");
+  await api("/hub/api/onboard_stop", { method: "POST", body: JSON.stringify({}) });
+  setTimeout(() => loadAll(false), 600);
+}
+
+async function saveShortcutLinksUI() {
+  const sync_media_url = (document.getElementById("sc_sync_media")?.value || "").trim();
+  const r = await api("/hub/api/shortcut_links", { method: "POST", body: JSON.stringify({ sync_media_url }) });
+  if (r.data?.ok) { toast("✅ Đã lưu link cài Shortcut 1 chạm!"); await loadAll(false); }
+  else toast("❌ Lỗi lưu link");
+}
+
+async function checkUpdateUI() {
+  if (IS_PHONE) return;
+  const r = await api("/hub/api/update/check");
+  const btn = document.getElementById("btnAutoUpdate");
+  if (!btn || !r.data?.ok) return;
+  btn.classList.remove("hidden");
+  if (r.data.has_update) {
+    btn.className = "btn ok sm";
+    btn.textContent = `⬆️ Cập nhật v${r.data.latest_version || "mới"}`;
+  } else {
+    btn.className = "btn sm";
+    btn.textContent = "⬆️ Update";
+  }
+}
+
+async function applyUpdateUI() {
+  toast("⏳ Đang kiểm tra & tải bản mới từ GitHub...");
+  const r = await api("/hub/api/update/apply", { method: "POST", body: JSON.stringify({}) });
+  if (r.data?.ok) {
+    toast("✅ " + (r.data.message || "Đã cập nhật xong!"));
+    if (r.data.mode === "open_release" && r.data.release_url) {
+      window.open(r.data.release_url, "_blank");
+    }
+  } else {
+    toast("⚠️ " + (r.data?.error || "Không cập nhật được"));
+  }
+}
+
+async function setMacModeUI(mode) {
+  toast("⏳ Đang chuyển chế độ macOS...");
+  const r = await api("/hub/api/macos/mode", { method: "POST", body: JSON.stringify({ mode }) });
+  if (r.data?.ok) { toast(`✅ Đã chuyển chế độ: ${mode}`); await loadAll(false); }
+  else toast("⚠️ " + (r.data?.error || "Thất bại"));
+}
+
+async function openMacPermUI(kind) {
+  await api("/hub/api/macos/mode", { method: "POST", body: JSON.stringify({ open_permission: kind }) });
+  toast("⚙️ Đã mở mục Quyền trong System Settings macOS!");
+}
+
+async function switchLocalSavedDevice(idx) {
+  const sd = (STATE.local_bridge?.saved_devices || [])[idx];
+  const name = sd?.name;
+  if (!name) return;
+  toast(`🔄 Đang chuyển sang ${name}...`);
+  const r = await api("/hub/api/device_action", { method: "POST", body: JSON.stringify({ node: "", action: "select_device", payload: { device: name } }) });
+  if (r.data?.ok) {
+    toast(`✅ Đã khóa điều khiển sang ${r.data.device_name || name} (0 cần tắt BT máy cũ)!`);
+    await loadAll(false);
+    refreshFleet();
+  } else {
+    toast("⚠️ " + (r.data?.error || "Không chuyển được"));
+  }
+}
+
+async function devAct(nodeId, action, label) {
+  toast(`⏳ ${label || action} (${nodeId})...`);
+  const r = await api("/hub/api/device_action", { method: "POST", body: JSON.stringify({ node: nodeId, action }) });
+  toast(r.data?.ok ? `✅ ${nodeId}: Xong!` : `⚠️ ${nodeId}: ${r.data?.error || 'Thất bại'}`);
+  setTimeout(refreshFleet, 900);
+}
+
+function renderPcSetup(root) {
+  const nodes = STATE.fleet_nodes || [{ id: "work-iphone", name: "iPhone" }];
+  const list = FLEET.length ? FLEET : nodes.map(n => ({ id: n.id, name: n.name, online: null }));
+  const setups = STATE.device_setups || {};
+  const urls = STATE.urls || {};
+  const links = STATE.shortcut_links || {};
+  const ob = STATE.onboard_latest;
+  const running = !!STATE.onboard_running;
+  const pf = LAST_ONBOARD_PF;
+
+  if (!nodes.some(n => n.id === ONBOARD_FORM.node) && nodes.length) {
+    ONBOARD_FORM.node = nodes[0].id;
+  }
+
+  const pfHtml = pf ? `
+    <div style="margin-top:10px">
+      <div class="msg ${pf.ready_for_onboard?'ok':'warn'}">
+        ${pf.ready_for_onboard
+          ? '✅ <b>Sẵn sàng 100%!</b> Cáp USB, Bluetooth & Màn hình đều đã nối — bấm <b>🚀 Bắt Đầu Cài Tự Động</b>.'
+          : '⚠️ ' + esc((pf.blockers || [pf.error || 'Chưa sẵn sàng']).join(' · '))}
+      </div>
+      <div class="row" style="margin-top:6px">
+        ${(pf.checks || []).filter(c => c.id !== 'shortcut_icloud_link').map(c => {
+          const labels = { bridge_online: "App PC", usb_apple: "Cáp USB", bt_no_conflict: "Bluetooth", hid_ready: "Điều khiển", airplay_live: "Màn hình" };
+          return `<span class="pill ${c.ok?'ok':'err'}">${c.ok?'✅':'❌'} ${labels[c.id] || c.id}</span>`;
+        }).join("")}
+      </div>
+    </div>` : "";
+
+  root.innerHTML = `
+    <div style="max-width:860px;margin:0 auto">
+      <div class="box hero">
+        <h2>
+          <span>🚀 Cài Tự Động iPhone / iPad Mới</span>
+          <span class="pill ${running?'info':'ok'}">${running?'⏳ ĐANG CHẠY TỰ ĐỘNG':'1 Chạm · Không Cần Code'}</span>
+        </h2>
+
+        <div class="prep-strip">
+          <div class="prep-step"><b>Bước 1 (15 giây)</b>Rút cáp máy cũ &amp; cắm cáp iPhone mới vào PC (<b>0 cần tắt Bluetooth máy cũ</b>).</div>
+          <div class="prep-step"><b>Bước 2 (45 giây)</b>Nếu máy mới tinh: ghép BT PC, bật AssistiveTouch, chiếu <b>PC-AutoPost</b>.</div>
+          <div class="prep-step"><b>Bước 3 (Tự động)</b>Máy đã lưu tự nhận ngay; máy mới bấm nút xanh bên dưới để tự cài.</div>
+        </div>
+
+        <div class="row" style="margin-bottom:10px">
+          <div style="flex:1;min-width:150px">
+            <label>Chọn máy</label>
+            <select id="ob_node" onchange="syncOnboardForm()" ${running?'disabled':''}>
+              ${nodes.map(n => `<option value="${esc(n.id)}" ${ONBOARD_FORM.node===n.id?'selected':''}>${esc(n.name || n.id)} (${esc(n.id)})</option>`).join("")}
+            </select>
+          </div>
+          <div style="flex:1;min-width:140px">
+            <label>Kênh sử dụng</label>
+            <select id="ob_platform" onchange="syncOnboardForm()" ${running?'disabled':''}>
+              <option value="tiktok" ${ONBOARD_FORM.platform==='tiktok'?'selected':''}>🎵 TikTok US</option>
+              <option value="instagram" ${ONBOARD_FORM.platform==='instagram'?'selected':''}>📸 Instagram</option>
+              <option value="dual" ${ONBOARD_FORM.platform==='dual'?'selected':''}>🔥 Cả TikTok + IG</option>
+            </select>
+          </div>
+          <div style="width:150px">
+            <label>Mật khẩu mở máy</label>
+            <input id="ob_pin" value="${esc(ONBOARD_FORM.pin)}" oninput="syncOnboardForm()" placeholder="VD: 000000" ${running?'disabled':''}>
+          </div>
+        </div>
+
+        <div class="row">
+          ${running
+            ? `<button class="btn err big" style="flex:2" onclick="stopOnboardUI()">⏹ Dừng Cài Máy</button>`
+            : `<button class="btn primary big" style="flex:2" onclick="startOnboardUI()">🚀 Bắt Đầu Cài Tự Động</button>`}
+          <button class="btn" style="flex:1;min-width:150px;padding:12px" onclick="runOnboardPreflightUI()" ${running?'disabled':''}>🔎 Kiểm Tra Kết Nối</button>
+        </div>
+
+        ${pfHtml}
+        ${renderOnboardStepsHtml(ob, running)}
+      </div>
+
+      <div class="box">
+        <h2>
+          <span>📡 Các Máy Đang Kết Nối</span>
+          <div class="row">
+            <span class="pill ok">🔌 Tự đổi khi rút/cắm cáp</span>
+            <span class="pill ${STATE.local_bridge?.ble_isolated?'ok':'info'}">🔒 ${STATE.local_bridge?.ble_isolated?'Đã khóa BT riêng':'Khóa BT riêng'}</span>
+            <button class="btn sm" onclick="refreshFleet()">🔄 Quét Lại</button>
+          </div>
+        </h2>
+        ${STATE.local_bridge?.platform === "darwin" ? `
+          <div style="background:var(--card2);border:1px solid #1d293f;border-radius:11px;padding:10px;margin-bottom:10px">
+            <div class="between" style="margin-bottom:8px">
+              <strong style="font-size:12.5px">🍎 Chế Độ Điều Khiển macOS (Trust Cao · Không Dùng WDA)</strong>
+              <span class="pill ${STATE.local_bridge?.macos_permissions?.ready?'ok':'warn'}">${STATE.local_bridge?.macos_permissions?.ready?'✅ Đủ quyền Mac':'⚠️ Cần cấp quyền Mac'}</span>
+            </div>
+            <div class="row" style="margin-bottom:8px">
+              <button class="btn ${STATE.local_bridge?.macos_control_mode==='mirroring'?'primary':'sm'} sm" onclick="setMacModeUI('mirroring')">📱 iPhone Mirroring (0đ)</button>
+              <button class="btn ${STATE.local_bridge?.macos_control_mode==='esp32_hid'?'primary':'sm'} sm" onclick="setMacModeUI('esp32_hid')">🔌 USB ESP32-S3 (Nhiều máy)</button>
+              <button class="btn ${STATE.local_bridge?.macos_control_mode==='remote_client'?'primary':'sm'} sm" onclick="setMacModeUI('remote_client')">🌐 Điều Khiển Từ Xa</button>
+            </div>
+            ${!STATE.local_bridge?.macos_permissions?.ready ? `
+              <div class="row">
+                <button class="btn warn sm" onclick="openMacPermUI('accessibility')">🔓 Bật Accessibility</button>
+                <button class="btn warn sm" onclick="openMacPermUI('screen_recording')">🎥 Bật Screen Recording</button>
+              </div>` : ""}
+          </div>` : ""}
+        ${(STATE.local_bridge?.saved_devices || []).length > 1 ? `
+          <div class="row" style="margin-bottom:10px">
+            <span style="font-size:11.5px;color:var(--muted);font-weight:700">Đổi nhanh máy trên PC này:</span>
+            ${(STATE.local_bridge.saved_devices || []).map((sd, idx) => {
+              const isCur = (sd.name === STATE.local_bridge.device_name) || (sd.mac && sd.mac === STATE.local_bridge.device_bt_address);
+              return `<button class="btn ${isCur?'primary':'sm'} sm" onclick="switchLocalSavedDevice(${idx})">${isCur?'✅ ':''}${esc(sd.name)}</button>`;
+            }).join("")}
+          </div>` : ""}
+        <div class="cards">
+          ${list.map(n => {
+            const isLive = n.online === true && n.airplay_window;
+            const stTxt = n.online === true ? (isLive ? 'ĐANG CHIẾU' : (n.mode==='charging'?'ĐANG SẠC':'ĐANG CHỜ')) : (n.online === false ? 'TẮT' : '...');
+            const stCls = isLive ? 'ok' : (n.online === true ? 'warn' : (n.online === false ? 'err' : ''));
+            return `<div class="card" style="cursor:default;margin:0">
+              <div class="between">
+                <strong>${esc(n.device_name || n.name)}</strong>
+                <span class="pill ${stCls}">${stTxt}</span>
+              </div>
+              <div style="font-size:11.5px;color:var(--muted);margin:6px 0 10px">
+                ${esc(n.id)} · Điều khiển: <b>${n.hid_subscribed>0?'ON':'OFF'}</b> · File chờ: <b>${n.media_count??0}</b>
+              </div>
+              <div class="btn-grid2">
+                <button class="btn ${isLive?'primary':'ok'} sm" onclick="devAct('${esc(n.id)}','smart_connect','${isLive?'Reset chiếu':'Bật & Chiếu'}')">
+                  ${isLive ? '🔄 Reset Chiếu' : '🟢 Bật & Chiếu'}
+                </button>
+                <button class="btn sm" onclick="devAct('${esc(n.id)}','mode_charging','Chuyển chế độ sạc')">🔋 Nghỉ Sạc</button>
+              </div>
+            </div>`;
+          }).join("")}
+        </div>
+      </div>
+
+      <details class="acc">
+        <summary><span>📲 Ghim App Ra Màn Hình iPhone & Link Shortcut 1 Chạm</span><span class="pill ${links.sync_media_url?'ok':''}">${links.sync_media_url?'Đã lưu link':'Tùy chọn'}</span></summary>
+        <div class="acc-body" style="padding-top:8px">
+          <div style="font-size:12px;color:var(--muted);margin-bottom:6px">Mở địa chỉ này trên Safari của iPhone → bấm <b>Chia sẻ → Thêm vào MH chính</b>:</div>
+          <div class="row" style="margin-bottom:12px">
+            <input readonly value="${esc(urls.phone_app || BOOT.phone_app_url)}" style="flex:1">
+            <button class="btn primary sm" onclick="copyText('${esc(urls.phone_app || BOOT.phone_app_url)}','Link App Phone')">📋 Copy</button>
+            <a class="btn purple sm" href="${esc(urls.mobileconfig || BOOT.mobileconfig_url)}">🍎 Tải Icon</a>
+          </div>
+          <label>Link iCloud Shortcut "sync Media" (dán 1 lần để các máy mới cài trong 5 giây)</label>
+          <div class="row">
+            <input id="sc_sync_media" style="flex:1" value="${esc(links.sync_media_url||'')}" placeholder="https://www.icloud.com/shortcuts/...">
+            <button class="btn ok sm" onclick="saveShortcutLinksUI()">💾 Lưu</button>
+          </div>
+        </div>
+      </details>
+
+      <details class="acc">
+        <summary><span>🔧 Checklist Chi Tiết Từng Máy (Chỉnh tay nếu cần)</span></summary>
+        <div class="acc-body" style="padding-top:8px">
+          <div class="cards">
+            ${Object.values(setups).map(ds => `
+              <div style="background:var(--card2);border:1px solid #1d293f;border-radius:11px;padding:10px">
+                <div class="between" style="margin-bottom:8px">
+                  <strong style="font-size:13px">${esc(ds.device_label || ds.node)}</strong>
+                  <span class="pill ${ds.ready?'ok':'warn'}">${ds.done_count}/${ds.total_count}</span>
+                </div>
+                ${(ds.items || []).map(it => `
+                  <label class="check-item ${it.done?'done':''}">
+                    <input type="checkbox" ${it.done?'checked':''} onchange="toggleDeviceSetupItem('${esc(ds.node)}','${esc(it.id)}',this.checked)">
+                    <span class="lbl" style="font-size:12px">${esc(it.label)}</span>
+                  </label>`).join("")}
+              </div>`).join("")}
+          </div>
+        </div>
+      </details>
+    </div>`;
+}
+
+// ==================== PC TAB 2: ĐĂNG BÀI (3 SIMPLE BUTTONS) ====================
+
+function newEmptyPack() {
+  const firstAcc = Object.keys(STATE.accounts || {})[0] || "demo_skincare";
+  const firstNode = (STATE.fleet_nodes || [])[0]?.id || "local-device";
+  EDIT_PACK = {
+    id: "", title: "", platform: "instagram", account: firstAcc, node: firstNode, mode: "draft",
+    video: "", cover: "", caption_line1: "", hashtags: ["#demoshop", "#dailyroutine", "#tips"], tiktok_caption: "",
+    add_ai_label: false, audio_mode: "original", audio_query: "", allow_off_hours: false,
+    stage: "pc_raw", audio_source: "baked_in_video", audio_track: "", title_status: "pending",
+    cover_set: false, preview_9x16_ok: false, draft_location: "", scheduled_time_vn: "", handoff_note: "",
+    story_status: "pending", story_link: "", story_note: "",
+    traffic: { views: 0, likes: 0, saves: 0, shares: 0, link_clicks: 0, us_pct: null, status: "tracking", note: "" },
+  };
+  LAST_LINT = null;
+  render();
+}
+function selectPack(id) {
+  const p = (STATE.queue?.packs || []).find(x => x.id === id);
+  if (p) {
+    EDIT_PACK = structuredClone(p);
+    LAST_LINT = null;
+    api("/hub/api/queue/active", { method: "POST", body: JSON.stringify({ id }) });
+    render();
+  }
+}
+function readFormToPack() {
+  if (!EDIT_PACK) newEmptyPack();
+  const g = id => document.getElementById(id)?.value ?? "";
+  EDIT_PACK.title = g("f_title").trim();
+  EDIT_PACK.platform = g("f_platform");
+  EDIT_PACK.account = g("f_account");
+  EDIT_PACK.node = g("f_node");
+  EDIT_PACK.video = g("f_video").trim();
+  EDIT_PACK.cover = g("f_cover").trim();
+  EDIT_PACK.caption_line1 = g("f_line1").trim();
+  EDIT_PACK.hashtags = g("f_tags").trim();
+  if (document.getElementById("f_stage")) EDIT_PACK.stage = g("f_stage");
+  if (document.getElementById("f_schedule")) EDIT_PACK.scheduled_time_vn = g("f_schedule").trim();
+  if (document.getElementById("f_tt_cap")) EDIT_PACK.tiktok_caption = g("f_tt_cap").trim();
+  if (document.getElementById("f_audio_source")) {
+    EDIT_PACK.audio_source = g("f_audio_source");
+    EDIT_PACK.audio_mode = EDIT_PACK.audio_source === "baked_in_video" ? "original" : "ig_native_trending";
+  }
+  if (document.getElementById("f_audio_track")) {
+    EDIT_PACK.audio_track = g("f_audio_track").trim();
+    EDIT_PACK.audio_query = EDIT_PACK.audio_track;
+  }
+  if (document.getElementById("f_handoff")) EDIT_PACK.handoff_note = g("f_handoff").trim();
+  if (document.getElementById("f_story_status")) EDIT_PACK.story_status = g("f_story_status");
+  if (document.getElementById("f_story_link")) EDIT_PACK.story_link = g("f_story_link").trim();
+  if (document.getElementById("f_ai")) EDIT_PACK.add_ai_label = !!document.getElementById("f_ai").checked;
+  if (document.getElementById("f_off")) EDIT_PACK.allow_off_hours = !!document.getElementById("f_off").checked;
+  if (document.getElementById("f_tr_views")) {
+    const usVal = g("f_tr_us").trim();
+    EDIT_PACK.traffic = {
+      ...(EDIT_PACK.traffic || {}),
+      views: Number(g("f_tr_views") || 0),
+      link_clicks: Number(g("f_tr_clicks") || 0),
+      us_pct: usVal === "" ? null : Number(usVal),
+    };
+  }
+  return EDIT_PACK;
+}
+function updateLiveCounter() {
+  const val = document.getElementById("f_line1")?.value || "";
+  const plat = document.getElementById("f_platform")?.value || "instagram";
+  const maxC = plat === "tiktok" ? 95 : 42;
+  const el = document.getElementById("line1Stat");
+  if (el) {
+    const bad = val.length > maxC;
+    el.className = "pill " + (bad ? "err" : (val.length ? "ok" : ""));
+    el.textContent = `${val.length}/${maxC} ký tự`;
+  }
+}
+async function browseFile(kind) {
+  const r = await api("/hub/api/browse_file", { method: "POST", body: JSON.stringify({ kind }) });
+  if (r.data?.ok && r.data.path) {
+    document.getElementById(kind === "cover" ? "f_cover" : "f_video").value = r.data.path;
+    readFormToPack();
+  }
+}
+async function saveAndCheckPack() {
+  const p = readFormToPack();
+  toast("⏳ Đang lưu & kiểm tra chuẩn iOS-Safe...");
+  const rLint = await api("/hub/api/lint", { method: "POST", body: JSON.stringify({ pack: p, fix_video: true }) });
+  LAST_LINT = rLint.data;
+  if (rLint.data?.resolved_video && rLint.data.resolved_video !== p.video) {
+    EDIT_PACK.video = rLint.data.resolved_video;
+  }
+  const rSave = await api("/hub/api/queue", { method: "POST", body: JSON.stringify(EDIT_PACK) });
+  if (rSave.data?.ok) {
+    EDIT_PACK = rSave.data.pack;
+    await loadAll(false);
+    toast(rLint.data?.ok ? "✅ Đã lưu & đạt chuẩn 100%!" : "💾 Đã lưu (xem cảnh báo bên dưới)");
+  } else {
+    toast("❌ Lưu lỗi: " + (rSave.data?.error || ""));
+  }
+}
+async function stageCurrentPack() {
+  const p = readFormToPack();
+  const rSave = await api("/hub/api/queue", { method: "POST", body: JSON.stringify(p) });
+  if (!rSave.data?.ok) { toast("❌ Lưu bài lỗi"); return; }
+  EDIT_PACK = rSave.data.pack;
+  toast("📤 Đang gửi Video/Cover + Caption sang điện thoại...");
+  const r = await api("/hub/api/stage_pack", {
+    method: "POST",
+    body: JSON.stringify({ pack_id: EDIT_PACK.id, target_node: EDIT_PACK.node, target_platform: EDIT_PACK.platform, fix_video: true }),
+  });
+  LAST_LINT = r.data?.validation || LAST_LINT;
+  if (r.data?.ok) {
+    toast(`✅ Đã gửi ${r.data.uploaded?.length||0} file + Caption sang ${EDIT_PACK.node}!`);
+    await loadAll(false);
+  } else {
+    render();
+    toast("❌ " + (r.data?.error || "Gửi thất bại"));
+  }
+}
+async function autoDraftCurrentPack() {
+  const p = readFormToPack();
+  const rSave = await api("/hub/api/queue", { method: "POST", body: JSON.stringify(p) });
+  if (!rSave.data?.ok) { toast("❌ Lưu bài lỗi"); return; }
+  EDIT_PACK = rSave.data.pack;
+  const action = EDIT_PACK.platform === "tiktok" ? "tiktok_finalize" : "ig_finalize";
+  toast(`⚡ Đang tự dựng Draft trên ${EDIT_PACK.node}...`);
+  const r = await api("/hub/api/device_action", {
+    method: "POST",
+    body: JSON.stringify({
+      node: EDIT_PACK.node,
+      action,
+      payload: { pack_id: EDIT_PACK.id, account: EDIT_PACK.account, check_preview: true, skip_caption: false, allow_off_hours: EDIT_PACK.allow_off_hours, confirm_publish: false },
+    }),
+  });
+  await loadAll(false);
+  toast(r.data?.ok ? "✅ Đã dựng Draft xong trên điện thoại!" : ("⚠️ " + (r.data?.error || "Kiểm tra màn hình điện thoại")), 4000);
+}
+async function deletePack(id) {
+  if (!confirm("Xóa bài này khỏi danh sách?")) return;
+  await api(`/hub/api/queue/${encodeURIComponent(id)}`, { method: "DELETE" });
+  if (EDIT_PACK?.id === id) EDIT_PACK = null;
+  await loadAll(false);
+  toast("🗑️ Đã xóa");
+}
+
+function renderPcQueue(root) {
+  const packs = STATE.queue?.packs || [];
+  const p = EDIT_PACK || (packs[0] ? structuredClone(packs[0]) : null);
+  if (!EDIT_PACK && p) EDIT_PACK = p;
+  const nodes = STATE.fleet_nodes || [];
+  const accounts = Object.keys(STATE.accounts || {});
+  const tagsStr = Array.isArray(p?.hashtags) ? p.hashtags.join(" ") : (p?.hashtags || "");
+  const tr = p?.traffic || {};
+  const chkItems = p?.checklist || [];
+  const doneChk = chkItems.filter(c => c.done).length;
+
+  let lintHtml = "";
+  if (LAST_LINT) {
+    const errs = (LAST_LINT.errors || []).map(e => `<div class="msg err">❌ ${esc(e)}</div>`).join("");
+    const warns = (LAST_LINT.warnings || []).map(w => `<div class="msg warn">⚠️ ${esc(w)}</div>`).join("");
+    lintHtml = `${errs}${warns}${LAST_LINT.ok ? '<div class="msg ok">✅ Bài đạt chuẩn 100% — sẵn sàng gửi sang điện thoại!</div>' : ''}`;
+  }
+
+  root.innerHTML = `
+    <div class="grid2">
+      <div class="box">
+        <h2><span>📋 Danh Sách Bài (${packs.length})</span><button class="btn primary sm" onclick="newEmptyPack()">+ Bài Mới</button></h2>
+        ${packs.map(item => {
+          const sm = STAGE_META[item.stage || "pc_raw"] || STAGE_META.pc_raw;
+          return `<div class="card ${p?.id===item.id?'active':''}" onclick="selectPack('${esc(item.id)}')">
+            <div class="between">
+              <strong style="font-size:13px">${esc(item.title || item.id)}</strong>
+              <span class="pill ${sm.cls}">${sm.badge}</span>
+            </div>
+            <div style="font-size:11.5px;color:var(--muted);margin-top:4px">@${esc(item.account)} · ${esc(item.node||'-')}</div>
+          </div>`;
+        }).join("") || '<div class="msg">Bấm <b>+ Bài Mới</b> để tạo bài đăng.</div>'}
+      </div>
+
+      <div>
+        <div class="box">
+          <h2>
+            <span>✏️ Nội Dung Bài Đăng</span>
+            ${p?.id ? `<button class="btn sm" onclick="deletePack('${esc(p.id)}')">🗑️ Xóa</button>` : ''}
+          </h2>
+          ${!p ? '<div class="msg">Chọn 1 bài bên trái hoặc bấm <b>+ Bài Mới</b>.</div>' : `
+          <div class="row">
+            <div style="flex:2;min-width:160px"><label>Tên bài</label><input id="f_title" value="${esc(p.title||'')}"></div>
+            <div style="flex:1;min-width:130px"><label>Nền tảng</label>
+              <select id="f_platform" onchange="updateLiveCounter()">
+                <option value="instagram" ${p.platform==='instagram'?'selected':''}>📸 Instagram</option>
+                <option value="tiktok" ${p.platform==='tiktok'?'selected':''}>🎵 TikTok US</option>
+                <option value="dual" ${p.platform==='dual'?'selected':''}>🔥 IG + TikTok</option>
+              </select>
+            </div>
+            <div style="flex:1;min-width:150px"><label>Kênh</label><select id="f_account">${accounts.map(a => `<option value="${esc(a)}" ${p.account===a?'selected':''}>@${esc(a)}</option>`).join("")}</select></div>
+            <div style="width:130px"><label>Máy</label><select id="f_node">${nodes.map(n => `<option value="${esc(n.id)}" ${p.node===n.id?'selected':''}>${esc(n.id)}</option>`).join("")}</select></div>
+          </div>
+
+          <div class="row">
+            <div style="flex:1;min-width:220px"><label>Video MP4</label><div class="row"><input style="flex:1" id="f_video" value="${esc(p.video||'')}"><button class="btn sm" onclick="browseFile('video')">📂</button></div></div>
+            <div style="flex:1;min-width:200px"><label>Ảnh Cover (tùy chọn)</label><div class="row"><input style="flex:1" id="f_cover" value="${esc(p.cover||'')}"><button class="btn sm" onclick="browseFile('cover')">🖼️</button></div></div>
+          </div>
+
+          <div class="between"><label>Caption dòng 1</label><span class="pill" id="line1Stat">0/42</span></div>
+          <input id="f_line1" value="${esc(p.caption_line1||'')}" oninput="updateLiveCounter()">
+          <label>Hashtags</label>
+          <input id="f_tags" value="${esc(tagsStr)}">
+
+          <div class="btn-grid3" style="margin-top:14px">
+            <button class="btn" onclick="saveAndCheckPack()">💾 Lưu & Kiểm Tra</button>
+            <button class="btn primary" onclick="stageCurrentPack()">📤 Gửi Sang Điện Thoại</button>
+            <button class="btn ok" onclick="autoDraftCurrentPack()">⚡ Tự Dựng Draft</button>
+          </div>
+
+          ${lintHtml ? `<div style="margin-top:10px">${lintHtml}</div>` : ''}
+          `}
+        </div>
+
+        ${p ? `
+        <details class="acc">
+          <summary><span>⚙️ Tùy chọn thêm (Nhạc · Story · Giờ hẹn · Traffic)</span></summary>
+          <div class="acc-body">
+            <div class="row">
+              <div style="flex:1;min-width:140px"><label>Trạng thái bài</label>
+                <select id="f_stage">${Object.entries(STAGE_META).map(([k,v]) => `<option value="${k}" ${(p.stage||'pc_raw')===k?'selected':''}>${v.badge}</option>`).join("")}</select>
+              </div>
+              <div style="width:130px"><label>Giờ hẹn VN</label><input id="f_schedule" value="${esc(p.scheduled_time_vn||'')}" placeholder="12:20 VN"></div>
+              <div style="flex:1;min-width:170px"><label>Âm thanh / Nhạc</label>
+                <select id="f_audio_source">${Object.entries(AUDIO_META).map(([k,v]) => `<option value="${k}" ${(p.audio_source||'baked_in_video')===k?'selected':''}>${v.lbl}</option>`).join("")}</select>
+              </div>
+              <div style="flex:1;min-width:150px"><label>Tên bài nhạc</label><input id="f_audio_track" value="${esc(p.audio_track||'')}"></div>
+            </div>
+            <div class="row">
+              <div style="flex:1;min-width:170px"><label>Caption riêng TikTok</label><input id="f_tt_cap" value="${esc(p.tiktok_caption||'')}"></div>
+              <div style="width:160px"><label>Story</label>
+                <select id="f_story_status">${Object.entries(STORY_META).map(([k,v]) => `<option value="${k}" ${(p.story_status||'none')===k?'selected':''}>${v.lbl}</option>`).join("")}</select>
+              </div>
+              <div style="flex:1;min-width:160px"><label>Link Story</label><input id="f_story_link" value="${esc(p.story_link||'')}"></div>
+            </div>
+            <div class="row">
+              <div style="flex:2;min-width:200px"><label>Ghi chú hiện trên điện thoại</label><input id="f_handoff" value="${esc(p.handoff_note||'')}"></div>
+              <div style="width:85px"><label>Views</label><input id="f_tr_views" type="number" value="${tr.views||0}"></div>
+              <div style="width:75px"><label>% US</label><input id="f_tr_us" type="number" value="${tr.us_pct??''}"></div>
+              <div style="width:75px"><label>Clicks</label><input id="f_tr_clicks" type="number" value="${tr.link_clicks||0}"></div>
+            </div>
+            <div class="row" style="margin-top:8px">
+              <label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="f_ai" ${p.add_ai_label?'checked':''} style="width:16px;height:16px"> Bật nhãn AI</label>
+              <label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="f_off" ${p.allow_off_hours?'checked':''} style="width:16px;height:16px"> Cho phép ngoài giờ vàng</label>
+            </div>
+          </div>
+        </details>
+
+        ${p.id ? `
+        <details class="acc">
+          <summary><span>✅ Checklist bài đăng</span><span class="pill ${doneChk===chkItems.length?'ok':'warn'}">${doneChk}/${chkItems.length}</span></summary>
+          <div class="acc-body" style="padding-top:8px">
+            ${chkItems.map(c => `
+              <label class="check-item ${c.done?'done':''}">
+                <input type="checkbox" ${c.done?'checked':''} onchange="toggleCheckItem('${esc(p.id)}','${esc(c.id)}',this.checked)">
+                <span class="lbl" style="font-size:12.5px">${esc(c.text)}</span>
+              </label>`).join("")}
+          </div>
+        </details>` : ''}` : ''}
+      </div>
+    </div>`;
+  updateLiveCounter();
+}
+
+// ==================== PC TAB 3: KÊNH & BIO ====================
+
+async function runLiveAudit() {
+  const account = document.getElementById("aud_acct")?.value || "";
+  const node = STATE.accounts?.[account]?.record?.node || "work-iphone";
+  toast(`🔍 Đang kiểm tra @${account} trên ${node}...`);
+  const r = await api("/hub/api/live_audit", { method: "POST", body: JSON.stringify({ node, account }) });
+  LAST_AUDIT = r.data;
+  render();
+  toast(r.data?.ok ? "✅ Đã kiểm tra xong!" : "❌ Lỗi: " + (r.data?.error || ""));
+}
+async function saveAccountBioTraffic(h) {
+  const bio_link = document.getElementById(`bio_link_${h}`)?.value?.trim() || "";
+  const followers = Number(document.getElementById(`tr_flw_${h}`)?.value || 0);
+  const views_7d = Number(document.getElementById(`tr_v7_${h}`)?.value || 0);
+  const usRaw = document.getElementById(`tr_us_${h}`)?.value?.trim() || "";
+  const link_clicks_7d = Number(document.getElementById(`tr_cl_${h}`)?.value || 0);
+  const r = await api("/hub/api/account_toggle", {
+    method: "POST",
+    body: JSON.stringify({
+      handle: h,
+      updates: { bio_link, traffic_snapshot: { followers, views_7d, us_audience_pct: usRaw === "" ? null : Number(usRaw), link_clicks_7d } },
+    }),
+  });
+  if (r.data?.ok) { toast(`💾 Đã lưu @${h}!`); await loadAll(false); }
+}
+
+function renderPcChannels(root) {
+  const accts = STATE.accounts || {};
+  const handles = Object.keys(accts);
+  const auditHtml = LAST_AUDIT ? `
+    <div class="box">
+      <h2><span>📊 Kết Quả Kiểm Tra Trực Tiếp</span><span class="pill ${LAST_AUDIT.ok?'ok':'err'}">${LAST_AUDIT.latency_ms||0}ms</span></h2>
+      ${(LAST_AUDIT.checks || []).map(c => `<div class="msg ${c.ok?'ok':'warn'}"><b>${c.ok?'✅':'⚠️'} ${esc(c.label)}</b> — ${esc(c.detail)}</div>`).join("")}
+    </div>` : "";
+
+  root.innerHTML = `
+    <div class="box">
+      <h2>🔍 Kiểm Tra Kênh Đang Mở Trên Điện Thoại</h2>
+      <div class="row">
+        <select id="aud_acct" style="max-width:260px">${handles.map(h => `<option value="${esc(h)}">@${esc(h)} (${esc(accts[h]?.record?.node||'-')})</option>`).join("")}</select>
+        <button class="btn primary" onclick="runLiveAudit()">🔍 Kiểm Tra Ngay</button>
+      </div>
+    </div>
+    ${auditHtml}
+    <div class="cards">
+      ${handles.map(h => {
+        const a = accts[h];
+        const rec = a.record || {};
+        const ts = rec.traffic_snapshot || {};
+        return `<div class="box" style="margin:0">
+          <div class="between">
+            <strong>@${esc(h)} <small style="color:var(--muted)">(${esc(rec.node||'-')})</small></strong>
+            <span class="pill ${a.ready?'ok':'warn'}">${a.ready?'Sẵn sàng':'Thiếu'}</span>
+          </div>
+          <label>Link Bio (${rec.bio_verified_ok===true?'✅ Sống':(rec.bio_verified_ok===false?'❌ Lỗi':'Chưa check')})</label>
+          <div class="row">
+            <input style="flex:1" id="bio_link_${esc(h)}" value="${esc(rec.bio_link||'')}" placeholder="https://...">
+            <button class="btn primary sm" onclick="checkBioLinkLive('${esc(h)}')">Check</button>
+          </div>
+          <div class="row" style="margin-top:6px">
+            <div style="flex:1"><label>Follow</label><input id="tr_flw_${esc(h)}" type="number" value="${ts.followers||0}"></div>
+            <div style="flex:1"><label>Views 7d</label><input id="tr_v7_${esc(h)}" type="number" value="${ts.views_7d||0}"></div>
+            <div style="width:70px"><label>% US</label><input id="tr_us_${esc(h)}" type="number" value="${ts.us_audience_pct??''}"></div>
+            <div style="width:70px"><label>Clicks</label><input id="tr_cl_${esc(h)}" type="number" value="${ts.link_clicks_7d||0}"></div>
+          </div>
+          <button class="btn ok sm" style="margin-top:10px;width:100%" onclick="saveAccountBioTraffic('${esc(h)}')">💾 Lưu @${esc(h)}</button>
+        </div>`;
+      }).join("")}
+    </div>`;
+}
+
+loadAll(false);
+if (!IS_PHONE) setTimeout(checkUpdateUI, 1600);
+</script>
+</body>
+</html>

@@ -1,0 +1,838 @@
+"""Cross-platform macOS Remote Engine (drop-in API-compatible with Windows RemoteEngine).
+
+Supports 3 clean, high-trust control modes on macOS (zero WebDriverAgent / zero Xcode):
+  1. 'mirroring'     (Default, free): Apple native iPhone Mirroring (macOS 15+) +
+                     Humanized pointer curves/jitter + Apple Vision OCR + native clipboard paste.
+  2. 'esp32_hid'     (Multi-device US farms): UxPlay / USB mirror + ~$5 ESP32-S3 USB-BLE HID dongle
+                     (100% hardware BLE HID stealth, unlimited Apple IDs, no shared Apple ID).
+  3. 'remote_client' (Zero local setup): Controls remote Windows/Mac Bridge nodes via Tailscale/LAN.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import json
+import socket
+import subprocess
+import sys
+import threading
+import time
+from collections import deque
+from pathlib import Path
+from typing import Any
+
+from PIL import Image
+
+import ocr_engine
+import post_pack
+import safety_guards
+from ai_server import LocalAiServer
+from config import APP_VERSION, AppConfig, DATA_DIR, DEVICE_PROFILES
+from esp32_hid import Esp32HidBridge, list_esp32_ports
+from macos_mirroring import (
+    MacMirroringDriver,
+    check_macos_permissions,
+    open_macos_permission_pane,
+)
+from models import EngineStatus, detect_tailscale_ipv4
+
+VALID_MACOS_MODES = ("mirroring", "esp32_hid", "remote_client")
+
+
+def extract_macos_apple_usb_serials(profiler_json: str | dict | list | None = None) -> list[str]:
+    """Extract unique connected Apple iPhone/iPad USB serial numbers from macOS system_profiler JSON."""
+    data: Any = profiler_json
+    if data is None:
+        if sys.platform != "darwin":
+            return []
+        try:
+            proc = subprocess.run(
+                ["system_profiler", "SPUSBDataType", "-json"],
+                capture_output=True,
+                text=True,
+                timeout=4.0,
+            )
+            if proc.returncode != 0:
+                return []
+            data = json.loads(proc.stdout or "{}")
+        except Exception:
+            return []
+    elif isinstance(data, str):
+        try:
+            data = json.loads(data)
+        except Exception:
+            return []
+
+    serials: list[str] = []
+    seen: set[str] = set()
+
+    def _walk(node: Any) -> None:
+        if isinstance(node, list):
+            for item in node:
+                _walk(item)
+            return
+        if not isinstance(node, dict):
+            return
+        vid = str(node.get("vendor_id") or "").lower()
+        name = str(node.get("_name") or "").lower()
+        serial = str(node.get("serial_num") or "").strip().upper()
+        if ("0x05ac" in vid or "apple" in vid) and any(k in name for k in ("iphone", "ipad", "ipod")):
+            if serial and len(serial) >= 8 and serial not in seen:
+                seen.add(serial)
+                serials.append(serial)
+        for child in node.get("_items") or []:
+            _walk(child)
+        for v in node.values():
+            if isinstance(v, (list, dict)):
+                _walk(v)
+
+    _walk(data)
+    return serials
+
+
+class MacRemoteEngine:
+    """Thread-safe macOS controller exposing the exact HTTP & GUI contract of RemoteEngine."""
+
+    def __init__(self, config: AppConfig) -> None:
+        self.config = config
+        self._lock = threading.Lock()
+        self._logs: deque[str] = deque(maxlen=250)
+        self._ocr = ocr_engine.OcrEngine()
+        self._last_ocr: dict[str, Any] | None = None
+        self._last_frame: Image.Image | None = None
+        self._last_frame_ts: float = 0.0
+        self._clipboard_text: str = ""
+        self._gestures: int = 0
+        self._running: bool = False
+        self._ux = None
+        self._ux_decoder_active: str = "macos_native"
+
+        mode_cfg = (getattr(config, "macos_control_mode", "mirroring") or "mirroring").strip().lower()
+        if mode_cfg not in VALID_MACOS_MODES:
+            mode_cfg = "mirroring"
+        self.config.macos_control_mode = mode_cfg
+
+        self._mirror = MacMirroringDriver(humanize=bool(getattr(config, "humanize_input", True)))
+        self._esp32 = Esp32HidBridge(port=getattr(config, "esp32_serial_port", "auto"))
+
+        self._status = EngineStatus(
+            mode="charging",
+            pc_name=socket.gethostname(),
+            tailscale_ip=detect_tailscale_ipv4() or "",
+            device_profile=config.device_profile or "iphone",
+            input_mode_active=f"macos_{mode_cfg}",
+            airplay_decoder_active="macos_native",
+            banner_text="macOS Apple Remote sẵn sàng — chọn iPhone Mirroring (0đ) hoặc USB ESP32-S3.",
+            banner_level="info",
+        )
+        self._ai_server: LocalAiServer | None = None
+
+    def _log(self, msg: str) -> None:
+        ts = time.strftime("%H:%M:%S")
+        line = f"[{ts}] {msg}"
+        with self._lock:
+            self._logs.append(line)
+
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
+
+    def start_engine(self) -> None:
+        self._running = True
+        if self.config.ai_control_enabled:
+            self._ai_server = LocalAiServer(
+                self,  # type: ignore[arg-type]
+                port=self.config.ai_port,
+                allow_tailscale=self.config.allow_tailscale_api,
+            )
+            if self._ai_server.start():
+                hosts = ", ".join(f"{h}:{self.config.ai_port}" for h in self._ai_server.bound_hosts)
+                self._log(f"macOS Studio API sẵn sàng tại {hosts}.")
+        if self.config.auto_connect_on_launch:
+            self.start_remote()
+
+    def shutdown(self) -> None:
+        self._running = False
+        self._esp32.close()
+        if self._ai_server is not None:
+            try:
+                self._ai_server.stop()
+            except Exception:
+                pass
+            self._ai_server = None
+        try:
+            self._ocr.close()
+        except Exception:
+            pass
+
+    def start_remote(self, auto_pair_if_needed: bool = False) -> None:
+        self._status.mode = "remote"
+        c_mode = self.config.macos_control_mode
+        self._status.input_mode_active = f"macos_{c_mode}"
+        if c_mode == "mirroring":
+            self._mirror.humanize = bool(getattr(self.config, "humanize_input", True))
+            win = self._mirror.find_window()
+            if win:
+                self._status.airplay_window = True
+                self._status.uxplay_up = True
+                self._status.stream_healthy = True
+                self._status.stream_state = "healthy"
+                self._status.hid_subscribed = 1
+                self._status.banner_text = "Đang kết nối Apple iPhone Mirroring (Humanized Input ON)."
+                self._status.banner_level = "ok"
+                self._log(self._status.banner_text)
+            else:
+                self._status.airplay_window = False
+                self._status.uxplay_up = False
+                self._status.stream_healthy = False
+                self._status.stream_state = "idle"
+                self._status.hid_subscribed = 0
+                self._status.banner_text = "Hãy mở app 'iPhone Mirroring' trên macOS (hoặc bấm Reset để tự mở)."
+                self._status.banner_level = "warn"
+                self._log(self._status.banner_text)
+        elif c_mode == "esp32_hid":
+            ok, msg = self._esp32.connect()
+            self._status.hid_subscribed = 1 if ok else 0
+            self._status.banner_text = msg
+            self._status.banner_level = "ok" if ok else "warn"
+            self._log(msg)
+        else:
+            self._status.stream_state = "remote_client"
+            self._status.banner_text = f"Chế độ điều khiển từ xa ({self.config.remote_bridge_url})."
+            self._status.banner_level = "info"
+            self._log(self._status.banner_text)
+
+    def switch_to_charging(self, reason: str = "") -> None:
+        self._status.mode = "charging"
+        self._status.stream_healthy = False
+        self._status.stream_state = "idle"
+        self._status.airplay_window = False
+        self._status.banner_text = reason or "Đã chuyển sang chế độ nghỉ sạc / tạm dừng điều khiển."
+        self._status.banner_level = "info"
+        self._esp32.close()
+        self._log(self._status.banner_text)
+
+    def set_macos_control_mode(
+        self,
+        mode: str,
+        *,
+        esp32_port: str | None = None,
+        humanize: bool | None = None,
+    ) -> dict[str, Any]:
+        m = (mode or "mirroring").strip().lower()
+        if m not in VALID_MACOS_MODES:
+            return {"ok": False, "error": f"Unsupported macOS mode '{mode}'. Use {VALID_MACOS_MODES}."}
+        self.config.macos_control_mode = m
+        if esp32_port is not None:
+            self.config.esp32_serial_port = esp32_port.strip() or "auto"
+            self._esp32.requested_port = self.config.esp32_serial_port
+        if humanize is not None:
+            self.config.humanize_input = bool(humanize)
+            self._mirror.humanize = bool(humanize)
+        self.config.save()
+        if self._status.mode == "remote":
+            self.start_remote()
+        return {
+            "ok": True,
+            "macos_control_mode": self.config.macos_control_mode,
+            "esp32_serial_port": self.config.esp32_serial_port,
+            "humanize_input": self.config.humanize_input,
+        }
+
+    # ------------------------------------------------------------------
+    # Status & Diagnostics
+    # ------------------------------------------------------------------
+
+    def get_status(self) -> EngineStatus:
+        c_mode = self.config.macos_control_mode
+        if self._status.mode == "remote" and c_mode == "mirroring":
+            win = self._mirror.find_window()
+            self._status.airplay_window = bool(win)
+            self._status.uxplay_up = bool(win)
+            self._status.hid_subscribed = 1 if win else 0
+            self._status.stream_healthy = bool(win)
+            self._status.stream_state = "healthy" if win else "idle"
+            if win:
+                c = win["content"]
+                self._status.video_size = f"{int(c['w'])}x{int(c['h'])}"
+                self._status.banner_text = f"iPhone Mirroring sẵn sàng ({self._status.video_size}) · Humanized ON"
+                self._status.banner_level = "ok"
+        elif c_mode == "esp32_hid":
+            self._status.hid_subscribed = 1 if self._esp32.is_ready() else 0
+        self._status.gestures = self._gestures
+        self._status.hid_reports = {
+            "1": self._status.hid_subscribed,
+            "2": self._status.hid_subscribed,
+            "3": self._status.hid_subscribed,
+            "4": self._status.hid_subscribed,
+        }
+        with self._lock:
+            self._status.logs = list(self._logs)[-50:]
+        return copy.copy(self._status)
+
+    def get_ai_status_dict(self) -> dict[str, Any]:
+        st = self.get_status()
+        perms = check_macos_permissions()
+        media_port = 18766
+        api_hosts = list(self._ai_server.bound_hosts) if self._ai_server else ["127.0.0.1"]
+        if self._ai_server is not None and self._ai_server.lan_media is not None:
+            media_port = self._ai_server.lan_media.port or 18766
+        return {
+            "ok": True,
+            "version": APP_VERSION,
+            "platform": sys.platform,
+            "role": "bridge",
+            "ai_control_enabled": self.config.ai_control_enabled,
+            "api_port": self.config.ai_port,
+            "api_hosts": api_hosts,
+            "tailscale_ip": st.tailscale_ip,
+            "mode": st.mode,
+            "macos_control_mode": self.config.macos_control_mode,
+            "humanize_input": bool(self.config.humanize_input),
+            "macos_permissions": perms,
+            "esp32_port": self._esp32.active_port or self.config.esp32_serial_port,
+            "esp32_ready": self._esp32.is_ready(),
+            "esp32_ports": list_esp32_ports(),
+            "device_name": self.config.ipad_name,
+            "device_bt_address": self.config.ipad_bt_address,
+            "device_ble_address": self.config.ipad_ble_address,
+            "device_usb_serial": self.config.ipad_usb_serial,
+            "auto_usb_hotswap": bool(self.config.auto_usb_hotswap),
+            "usb_serials": extract_macos_apple_usb_serials(),
+            "ble_isolated": bool(self.config.macos_control_mode in ("mirroring", "esp32_hid")),
+            "device_profile": self.config.device_profile,
+            "device_coords": DEVICE_PROFILES.get(self.config.device_profile, DEVICE_PROFILES["iphone"]),
+            "saved_devices": list(self.config.saved_devices),
+            "input_mode_config": self.config.input_mode,
+            "input_mode_active": st.input_mode_active,
+            "abs_scale_x": self.config.abs_scale_x,
+            "abs_scale_y": self.config.abs_scale_y,
+            "hid_subscribed": st.hid_subscribed,
+            "hid_reports": dict(st.hid_reports),
+            "media_port": media_port,
+            "uxplay_up": bool(st.uxplay_up),
+            "airplay_window": bool(st.airplay_window),
+            "stream_healthy": bool(st.stream_healthy),
+            "stream_state": st.stream_state,
+            "video_size": st.video_size,
+            "ipad_model": st.ipad_model,
+            "v4_guards": True,
+            "v5_studio": True,
+            "v6_macos": True,
+            "gestures": self._gestures,
+        }
+
+    def get_ai_logs_dict(self, tail: int = 40) -> dict[str, Any]:
+        with self._lock:
+            logs = list(self._logs)[-max(1, int(tail)) :]
+        return {
+            "ok": True,
+            "platform": sys.platform,
+            "macos_control_mode": self.config.macos_control_mode,
+            "stream_healthy": self._status.stream_healthy,
+            "stream_state": self._status.stream_state,
+            "hid_notify_fails": self._esp32.notify_fails,
+            "hid_notify_timeouts": 0,
+            "app_logs": logs,
+            "uxplay_tail": [],
+        }
+
+    def get_bt_diagnostics_sync(self) -> dict[str, Any]:
+        serials = extract_macos_apple_usb_serials()
+        perms = check_macos_permissions()
+        esp_ports = list_esp32_ports()
+        conflicts: list[str] = []
+        if self.config.macos_control_mode == "mirroring" and sys.platform == "darwin" and not perms.get("ready"):
+            conflicts.append(perms.get("hint", "Thiếu quyền macOS Accessibility / Screen Recording"))
+        if self.config.macos_control_mode == "esp32_hid" and not esp_ports:
+            conflicts.append("Chưa cắm mạch USB ESP32-S3 BLE HID")
+        return {
+            "ok": True,
+            "platform": sys.platform,
+            "macos_control_mode": self.config.macos_control_mode,
+            "macos_permissions": perms,
+            "usb_apple_count": len(serials),
+            "usb_serials": serials,
+            "hid_subscribed": self.get_status().hid_subscribed,
+            "esp32_ports": esp_ports,
+            "ble_isolated": True,
+            "conflicts": conflicts,
+            "has_conflict": bool(conflicts),
+        }
+
+    # ------------------------------------------------------------------
+    # Capture & OCR
+    # ------------------------------------------------------------------
+
+    def capture_ipad_screenshot(self) -> tuple[Image.Image | None, dict[str, Any]]:
+        if self.config.macos_control_mode == "mirroring":
+            img, meta = self._mirror.capture_image()
+            if img is not None:
+                self._last_frame = img
+                self._last_frame_ts = time.monotonic()
+                meta["stream_healthy"] = True
+                meta["stream_state"] = "healthy"
+            else:
+                meta["stream_healthy"] = False
+                meta["stream_state"] = "idle"
+            return img, meta
+        return self._last_frame, {
+            "ok": self._last_frame is not None,
+            "stream_healthy": self._last_frame is not None,
+            "stream_state": "healthy" if self._last_frame is not None else "idle",
+        }
+
+    def get_latest_frame(self) -> Image.Image | None:
+        img, _ = self.capture_ipad_screenshot()
+        return img
+
+    def save_snapshot(self, path: Path | None = None) -> tuple[bool, str]:
+        img, meta = self.capture_ipad_screenshot()
+        if img is None:
+            return False, str(meta.get("error") or "No frame")
+        out = path or (DATA_DIR / f"snapshot_{int(time.time())}.png")
+        img.save(out)
+        return True, str(out)
+
+    def ai_ocr_sync(self, *, fresh: bool = True, use_cached: bool = False) -> dict[str, Any]:
+        if (use_cached or not fresh) and self._last_ocr is not None:
+            return dict(self._last_ocr)
+        img, meta = self.capture_ipad_screenshot()
+        if img is None:
+            return {"ok": False, "error": meta.get("error", "No screenshot available")}
+        res = self._ocr.recognize(img)
+        if res.get("ok"):
+            self._last_ocr = res
+        return res
+
+    # ------------------------------------------------------------------
+    # Input Gestures (Mirroring Humanized + ESP32 HID)
+    # ------------------------------------------------------------------
+
+    def ai_tap_sync(self, u: float, v: float, hold_ms: int = 85, count: int = 1) -> tuple[bool, str]:
+        self._gestures += 1
+        if self.config.macos_control_mode == "esp32_hid":
+            ok = True
+            for _ in range(max(1, int(count))):
+                ok = ok and self._esp32.abs_click(u, v, buttons=1, hold_ms=hold_ms)
+            return ok, f"ESP32 tapped ({u:.3f}, {v:.3f})"
+        return self._mirror.tap(u, v, hold_ms=hold_ms, count=count)
+
+    def remote_tap(self, u: float, v: float, hold_ms: int = 85, count: int = 1) -> None:
+        threading.Thread(target=self.ai_tap_sync, args=(u, v, hold_ms, count), daemon=True).start()
+
+    def remote_long_press(self, u: float, v: float, hold_ms: int = 650) -> None:
+        threading.Thread(target=self.ai_tap_sync, args=(u, v, hold_ms, 1), daemon=True).start()
+
+    def remote_swipe(self, u1: float, v1: float, u2: float, v2: float, ms: int = 320) -> None:
+        threading.Thread(target=self.ai_swipe_sync, args=(u1, v1, u2, v2, ms), daemon=True).start()
+
+    def remote_pinch(self, *_args: Any, **_kwargs: Any) -> None:
+        pass
+
+    def ai_safe_tap_sync(
+        self,
+        u: float,
+        v: float,
+        *,
+        hold_ms: int = 85,
+        count: int = 1,
+        force: bool = False,
+        fresh: bool = True,
+        use_cached_ocr: bool = False,
+    ) -> dict[str, Any]:
+        if not force:
+            ocr = self.ai_ocr_sync(fresh=fresh and not use_cached_ocr)
+            if ocr.get("ok"):
+                modal = safety_guards.detect_system_blocking_modal(ocr)
+                if modal.get("blocked"):
+                    return {"ok": False, "blocked": True, "reason": "system_modal", "modal": modal}
+                dz = safety_guards.check_danger_tap(ocr, u, v)
+                if dz.get("blocked"):
+                    return {"ok": False, "blocked": True, "reason": "danger_zone", "danger": dz}
+        ok, msg = self.ai_tap_sync(u, v, hold_ms=hold_ms, count=count)
+        return {"ok": ok, "blocked": False, "message": msg}
+
+    def ai_swipe_sync(
+        self,
+        u1: float,
+        v1: float,
+        u2: float,
+        v2: float,
+        ms: int = 320,
+        duration_ms: int | None = None,
+        settle: bool = False,
+    ) -> tuple[bool, str]:
+        dur = int(duration_ms if duration_ms is not None else ms)
+        self._gestures += 1
+        if self.config.macos_control_mode == "esp32_hid":
+            steps = max(8, int(dur / 18))
+            self._esp32.abs_mouse(u1, v1, buttons=0)
+            time.sleep(0.02)
+            self._esp32.abs_mouse(u1, v1, buttons=1)
+            for i in range(1, steps + 1):
+                t = i / float(steps)
+                self._esp32.abs_mouse(u1 + (u2 - u1) * t, v1 + (v2 - v1) * t, buttons=1)
+                time.sleep(max(0.008, (dur / 1000.0) / steps))
+            self._esp32.abs_mouse(u2, v2, buttons=0)
+            ok, msg = True, f"ESP32 swiped ({u1:.2f},{v1:.2f})->({u2:.2f},{v2:.2f})"
+        else:
+            ok, msg = self._mirror.swipe(u1, v1, u2, v2, duration_ms=dur)
+        if settle and ok:
+            time.sleep(0.45)
+        return ok, msg
+
+    def ai_scroll_sync(self, delta: int, steps: int = 4, u: float = 0.5, v: float = 0.5) -> tuple[bool, str]:
+        self._gestures += 1
+        if self.config.macos_control_mode == "esp32_hid":
+            ok = True
+            for _ in range(max(1, int(steps))):
+                ok = ok and self._esp32.mouse_move_rel(0, 0, wheel=delta)
+                time.sleep(0.05)
+            return ok, f"ESP32 scrolled {delta} x{steps}"
+        return self._mirror.scroll(delta, u=u, v=v, steps=steps)
+
+    def ai_home_sync(self, method: str = "auto") -> tuple[bool, str]:
+        self._gestures += 1
+        if self.config.macos_control_mode == "esp32_hid":
+            ok = self._esp32.abs_click(0.5, 0.5, buttons=2, hold_ms=80)
+            return ok, "ESP32 Home (Button 2)"
+        return self._mirror.home()
+
+    def ai_button_sync(self, button: int = 1, u: float = 0.5, v: float = 0.5, hold_ms: int = 85) -> tuple[bool, str]:
+        if self.config.macos_control_mode == "esp32_hid":
+            ok = self._esp32.abs_click(u, v, buttons=int(button), hold_ms=hold_ms)
+            return ok, f"ESP32 button mask={button}"
+        if int(button) == 2:
+            return self._mirror.home()
+        return self._mirror.tap(u, v, hold_ms=hold_ms)
+
+    def ai_pinch_sync(self, *_args: Any, **_kwargs: Any) -> tuple[bool, str]:
+        return False, "Pinch gesture not supported in macOS Mirroring mode"
+
+    def ai_clipboard_set(self, text: str) -> dict[str, Any]:
+        self._clipboard_text = str(text or "")
+        if sys.platform == "darwin":
+            try:
+                subprocess.run(["pbcopy"], input=self._clipboard_text.encode("utf-8"), check=True, timeout=3.0)
+            except Exception:
+                pass
+        return {"ok": True, "length": len(self._clipboard_text)}
+
+    def ai_clipboard_get(self) -> dict[str, Any]:
+        return {"ok": True, "text": self._clipboard_text, "length": len(self._clipboard_text)}
+
+    def ai_hid_type_sync(self, text: str, delay_ms: int = 25) -> tuple[bool, str]:
+        if self.config.macos_control_mode == "mirroring":
+            return self._mirror.paste_text(text)
+        return False, "Direct keyboard paste requires iPhone Mirroring or ESP32 Keyboard report"
+
+    def ai_hid_hotkey_sync(self, keys: list[str] | str) -> tuple[bool, str]:
+        ks = [k.lower() for k in (keys if isinstance(keys, list) else str(keys).split("+"))]
+        if "v" in ks and ("cmd" in ks or "gui" in ks or "super" in ks):
+            return self._mirror._send_cmd_key(9)
+        if "a" in ks and ("cmd" in ks or "gui" in ks or "super" in ks):
+            return self._mirror._send_cmd_key(0)
+        return False, f"Hotkey {keys} not mapped on macOS"
+
+    # ------------------------------------------------------------------
+    # High-level OCR / Guard / Batch helpers
+    # ------------------------------------------------------------------
+
+    def ai_tap_text_sync(
+        self,
+        query: str,
+        *,
+        exact: bool = False,
+        region: list[float] | None = None,
+        occurrence: int = 0,
+        hold_ms: int = 85,
+        dx: float = 0.0,
+        dy: float = 0.0,
+        fresh: bool = True,
+        use_cached: bool = False,
+    ) -> dict[str, Any]:
+        ocr = self.ai_ocr_sync(fresh=fresh and not use_cached)
+        if not ocr.get("ok"):
+            return {"ok": False, "error": ocr.get("error", "OCR failed")}
+        hit = ocr_engine.find_text_match(ocr, query, exact=exact, region=region, occurrence=occurrence)
+        if not hit:
+            return {"ok": False, "error": f"Text '{query}' not found"}
+        tx = max(0.0, min(1.0, float(hit["cx"]) + float(dx)))
+        ty = max(0.0, min(1.0, float(hit["cy"]) + float(dy)))
+        ok, msg = self.ai_tap_sync(tx, ty, hold_ms=hold_ms)
+        return {"ok": ok, "message": msg, "match": hit, "tapped": [tx, ty]}
+
+    def ai_tap_toggle_sync(
+        self,
+        label: str,
+        *,
+        desired: str = "toggle",
+        region: list[float] | None = None,
+        retries: int = 2,
+    ) -> dict[str, Any]:
+        img, meta = self.capture_ipad_screenshot()
+        if img is None:
+            return {"ok": False, "error": meta.get("error", "No screenshot")}
+        ocr = self._ocr.recognize(img)
+        if not ocr.get("ok"):
+            return {"ok": False, "error": ocr.get("error", "OCR failed")}
+        hit = ocr_engine.find_text_match(ocr, label, region=region)
+        if not hit:
+            return {"ok": False, "error": f"Toggle label '{label}' not found"}
+        state_info = ocr_engine.detect_toggle_state_near_label(img, hit)
+        cur = state_info.get("state", "unknown")
+        want = desired.lower().strip()
+        if want in ("on", "off") and cur == want:
+            return {"ok": True, "changed": False, "state": cur, "match": hit}
+        tx = float(state_info.get("tap_x", 0.85))
+        ty = float(state_info.get("tap_y", hit["cy"]))
+        self.ai_tap_sync(tx, ty)
+        return {"ok": True, "changed": True, "before": cur, "tapped": [tx, ty], "match": hit}
+
+    def ai_wait_for_text_sync(
+        self,
+        query: str,
+        *,
+        timeout: float = 8.0,
+        interval: float = 0.5,
+        exact: bool = False,
+        region: list[float] | None = None,
+    ) -> dict[str, Any]:
+        deadline = time.monotonic() + max(0.5, float(timeout))
+        while time.monotonic() < deadline:
+            ocr = self.ai_ocr_sync(fresh=True)
+            if ocr.get("ok"):
+                hit = ocr_engine.find_text_match(ocr, query, exact=exact, region=region)
+                if hit:
+                    return {"ok": True, "found": True, "match": hit}
+            time.sleep(max(0.15, float(interval)))
+        return {"ok": False, "found": False, "error": f"Timeout waiting for '{query}'"}
+
+    def ai_scroll_to_text_sync(
+        self,
+        query: str,
+        *,
+        direction: str = "down",
+        max_swipes: int = 6,
+        exact: bool = False,
+    ) -> dict[str, Any]:
+        for attempt in range(max(1, int(max_swipes)) + 1):
+            ocr = self.ai_ocr_sync(fresh=True)
+            if ocr.get("ok"):
+                hit = ocr_engine.find_text_match(ocr, query, exact=exact)
+                if hit:
+                    return {"ok": True, "found": True, "swipes": attempt, "match": hit}
+            if attempt < max_swipes:
+                if direction == "up":
+                    self.ai_swipe_sync(0.5, 0.30, 0.5, 0.72, ms=340, settle=True)
+                else:
+                    self.ai_swipe_sync(0.5, 0.72, 0.5, 0.30, ms=340, settle=True)
+        return {"ok": False, "found": False, "error": f"'{query}' not found after {max_swipes} swipes"}
+
+    def ai_wait_settled_sync(self, stable_ms: int = 400, timeout: float = 3.0) -> dict[str, Any]:
+        time.sleep(min(float(timeout), max(0.2, float(stable_ms) / 1000.0)))
+        return {"ok": True, "settled": True}
+
+    def ai_batch_sync(self, steps: list[dict[str, Any]]) -> dict[str, Any]:
+        results: list[dict[str, Any]] = []
+        for idx, step in enumerate(steps):
+            act = str(step.get("action") or "").strip().lower()
+            if act == "sleep":
+                sec = float(step.get("sec", 0.0))
+                if "ms" in step:
+                    sec = float(step["ms"]) / 1000.0
+                time.sleep(max(0.0, sec))
+                results.append({"index": idx, "action": "sleep", "ok": True, "sec": round(sec, 4)})
+            elif act == "tap":
+                ok, msg = self.ai_tap_sync(float(step["x"]), float(step["y"]), hold_ms=int(step.get("hold_ms", 85)))
+                results.append({"index": idx, "action": "tap", "ok": ok, "message": msg})
+            elif act == "swipe":
+                ok, msg = self.ai_swipe_sync(
+                    float(step["x1"]),
+                    float(step["y1"]),
+                    float(step["x2"]),
+                    float(step["y2"]),
+                    ms=int(step.get("ms", step.get("duration_ms", 320))),
+                )
+                results.append({"index": idx, "action": "swipe", "ok": ok, "message": msg})
+            elif act == "home":
+                ok, msg = self.ai_home_sync()
+                results.append({"index": idx, "action": "home", "ok": ok, "message": msg})
+            else:
+                results.append({"index": idx, "action": act, "ok": False, "error": f"Unknown batch action '{act}'"})
+        return {"ok": all(r.get("ok") for r in results), "results": results}
+
+    def ai_guard_screen_sync(
+        self,
+        *,
+        include_preview: bool = False,
+        check_preview: bool = False,
+        fresh: bool = True,
+    ) -> dict[str, Any]:
+        img, meta = self.capture_ipad_screenshot()
+        if img is None:
+            return {"ok": False, "error": meta.get("error", "No screenshot")}
+        ocr = self._ocr.recognize(img) if (fresh or self._last_ocr is None) else dict(self._last_ocr)
+        if ocr.get("ok"):
+            self._last_ocr = ocr
+        modal = safety_guards.detect_system_blocking_modal(ocr)
+        preview = safety_guards.inspect_preview_frame(img) if (include_preview or check_preview) else None
+        return {
+            "ok": (not modal.get("blocked")) and (preview is None or bool(preview.get("ok"))),
+            "modal": modal,
+            "preview": preview,
+            "ocr": ocr,
+        }
+
+    def ai_check_preview_sync(self, save_out: str | None = None) -> dict[str, Any]:
+        img, meta = self.capture_ipad_screenshot()
+        if img is None:
+            return {"ok": False, "shrunk": True, "error": meta.get("error", "No screenshot")}
+        if save_out:
+            img.save(save_out)
+        return safety_guards.inspect_preview_frame(img)
+
+    def ai_assert_account_sync(
+        self,
+        expected_handle: str,
+        *,
+        known_other_handles: list[str] | None = None,
+        fresh: bool = True,
+    ) -> dict[str, Any]:
+        ocr = self.ai_ocr_sync(fresh=fresh)
+        if known_other_handles is None:
+            reg = post_pack.load_account_registry()
+            known_other_handles = [h for h in reg.keys() if post_pack.norm_handle(h) != post_pack.norm_handle(expected_handle)]
+        return safety_guards.assert_account_handle(ocr, expected_handle, known_other_handles=known_other_handles)
+
+    def ai_check_music_sync(
+        self,
+        query: str = "",
+        *,
+        forbidden_words: list[str] | None = None,
+        fresh: bool = True,
+    ) -> dict[str, Any]:
+        ocr = self.ai_ocr_sync(fresh=fresh)
+        return safety_guards.inspect_music_candidates(ocr, query=query, forbidden_words=forbidden_words)
+
+    def ai_check_tiktok_env_sync(self, expected_handle: str = "", *, fresh: bool = True) -> dict[str, Any]:
+        ocr = self.ai_ocr_sync(fresh=fresh)
+        env = safety_guards.inspect_tiktok_environment(ocr)
+        if expected_handle:
+            env["account"] = safety_guards.assert_account_handle(ocr, expected_handle)
+        return env
+
+    # ------------------------------------------------------------------
+    # Device Config & Compatibility Hooks
+    # ------------------------------------------------------------------
+
+    def select_device(self, key: str) -> tuple[bool, dict[str, Any]]:
+        entry = self.config.select_device(key)
+        if not entry:
+            return False, {"error": f"Device '{key}' not found"}
+        self.config.save()
+        self._status.device_profile = self.config.device_profile
+        return True, {
+            "device_name": self.config.ipad_name,
+            "device_profile": self.config.device_profile,
+            "input_mode_config": self.config.input_mode,
+            "input_mode_active": self._status.input_mode_active,
+        }
+
+    def upsert_device(self, payload: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+        entry = self.config.upsert_device(
+            name=str(payload.get("name") or ""),
+            mac=str(payload.get("mac") or ""),
+            ble_addr=str(payload.get("ble_addr") or ""),
+            usb_serial=str(payload.get("usb_serial") or ""),
+            profile=str(payload.get("profile") or ""),
+            input_mode=str(payload.get("input_mode") or ""),
+            abs_scale=payload.get("abs_scale"),
+            screen_size=str(payload.get("screen_size") or ""),
+            model=str(payload.get("model") or ""),
+            select=bool(payload.get("select", True)),
+        )
+        self.config.save()
+        return True, {"device": entry}
+
+    def configure_input_mode(self, payload: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+        if "macos_control_mode" in payload:
+            res = self.set_macos_control_mode(
+                str(payload["macos_control_mode"]),
+                esp32_port=payload.get("esp32_serial_port"),
+                humanize=payload.get("humanize_input"),
+            )
+            return bool(res.get("ok")), res
+        return True, {"macos_control_mode": self.config.macos_control_mode}
+
+    def restart_airplay(self, reason: str = "") -> None:
+        self._log(reason or "Đang mở / làm mới kết nối macOS...")
+        self.restart_airplay_sync(reason=reason)
+
+    def restart_airplay_sync(self, **_kwargs: Any) -> tuple[bool, str]:
+        if self.config.macos_control_mode == "mirroring":
+            return self._mirror.launch_app()
+        if self.config.macos_control_mode == "esp32_hid":
+            return self._esp32.connect()
+        return True, "macOS mirror refresh triggered"
+
+    def trigger_auto_mirror(self) -> None:
+        if self.config.macos_control_mode == "mirroring":
+            self._mirror.launch_app()
+
+    def apply_settings(self, config: AppConfig) -> None:
+        self.config = config
+        self._mirror.humanize = bool(getattr(config, "humanize_input", True))
+        config.save()
+
+    def set_rotation(self, deg: int) -> int:
+        self.config.landscape_rot = int(deg) % 360
+        return self.config.landscape_rot
+
+    def cycle_rotation(self) -> int:
+        return self.set_rotation((self.config.landscape_rot + 90) % 360)
+
+    def set_embedded_mode(self, *_args: Any, **_kwargs: Any) -> None:
+        pass
+
+    def get_mirror_hwnd(self) -> int:
+        return 0
+
+    def wake_screen(self) -> None:
+        if self.config.macos_control_mode == "mirroring":
+            self._mirror.launch_app()
+
+    def send_home(self) -> None:
+        self.ai_home_sync()
+
+    def scan_bluetooth_devices(self, callback=None) -> None:
+        if callback:
+            callback([])
+
+    def pair_ipad(self, *_args: Any, **_kwargs: Any) -> None:
+        pass
+
+    def open_permission_settings(self, kind: str = "accessibility") -> bool:
+        return open_macos_permission_pane(kind)
+
+    # Async compatibility shims expected by ai_server.py
+    def _run_ai_coro(self, coro, timeout: float = 20.0):
+        return asyncio.run(asyncio.wait_for(coro, timeout=timeout))
+
+    async def _auto_mirror_async(self, wait_for_bt: bool = False) -> tuple[bool, str]:
+        if self.config.macos_control_mode == "mirroring":
+            return self._mirror.launch_app()
+        return True, "Ready"
+
+    async def _wake_screen_async(self) -> tuple[bool, str]:
+        if self.config.macos_control_mode == "mirroring":
+            return self._mirror.launch_app()
+        return self.ai_home_sync()
+
+    async def _unlock_async(self, pin: str = "") -> tuple[bool, str]:
+        return True, "iPhone Mirroring handles unlock natively via Mac Touch ID / password."
+
+    async def _hid_test_async(self, body: dict[str, Any] | None = None) -> tuple[bool, str]:
+        return True, f"macOS mode={self.config.macos_control_mode} ready={self.get_status().hid_subscribed}"

@@ -1,0 +1,459 @@
+"""Native macOS iPhone Mirroring (com.apple.ScreenContinuity) driver & humanized input engine.
+
+Zero-cost, jailbreak-free, Xcode-free iPhone control on macOS 15+ (Sequoia / Tahoe):
+  - Locates Apple's official 'iPhone Mirroring' window dynamically via Quartz CGWindowList.
+  - Captures crisp content-only screenshots (stripping macOS titlebar/shadow).
+  - Humanized pointer physics (subtle Gaussian micro-jitter, cubic Bezier glide curves,
+    natural press duration & settle pauses) to avoid robotic teleport clicks.
+  - Native macOS keyboard shortcuts (Cmd+1 Home, Cmd+2 App Switcher, Cmd+3 Spotlight)
+    and full UTF-8 / Emoji paste via pbcopy + Cmd+V.
+  - One-click macOS Accessibility & Screen Recording permission diagnostics/deep-links.
+"""
+
+from __future__ import annotations
+
+import math
+import random
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+from PIL import Image
+
+MIRRORING_BUNDLE_ID = "com.apple.ScreenContinuity"
+MIRRORING_APP_NAME = "iPhone Mirroring"
+DEFAULT_TITLEBAR_PT = 28.0
+
+
+# ---------------------------------------------------------------------------
+# Pure, cross-platform testable geometry & humanization primitives
+# ---------------------------------------------------------------------------
+
+
+def compute_mirroring_content_rect(
+    win_bounds: dict[str, float],
+    *,
+    titlebar_pt: float = DEFAULT_TITLEBAR_PT,
+    bezel_pad_pt: float = 0.0,
+) -> dict[str, float]:
+    """Convert full macOS window bounds {x, y, w, h} into inner iPhone screen content bounds."""
+    wx = float(win_bounds.get("x", 0.0))
+    wy = float(win_bounds.get("y", 0.0))
+    ww = max(1.0, float(win_bounds.get("w", 0.0)))
+    wh = max(1.0, float(win_bounds.get("h", 0.0)))
+    tb = max(0.0, min(titlebar_pt, wh * 0.15))
+    pad = max(0.0, min(bezel_pad_pt, ww * 0.08))
+    cx = wx + pad
+    cy = wy + tb + pad
+    cw = max(1.0, ww - 2.0 * pad)
+    ch = max(1.0, wh - tb - 2.0 * pad)
+    return {"x": cx, "y": cy, "w": cw, "h": ch}
+
+
+def map_normalized_to_screen(
+    u: float,
+    v: float,
+    content_rect: dict[str, float],
+    *,
+    humanize: bool = True,
+    jitter_pt: float = 2.2,
+    rng: random.Random | None = None,
+) -> tuple[float, float]:
+    """Map normalized (u, v) in [0..1] to global macOS screen points with optional human micro-jitter."""
+    cu = max(0.0, min(1.0, float(u)))
+    cv = max(0.0, min(1.0, float(v)))
+    x = content_rect["x"] + cu * content_rect["w"]
+    y = content_rect["y"] + cv * content_rect["h"]
+    if humanize and jitter_pt > 0.0:
+        r = rng or random
+        dx = max(-jitter_pt * 1.6, min(jitter_pt * 1.6, r.gauss(0.0, jitter_pt * 0.65)))
+        dy = max(-jitter_pt * 1.6, min(jitter_pt * 1.6, r.gauss(0.0, jitter_pt * 0.65)))
+        x = max(content_rect["x"] + 2.0, min(content_rect["x"] + content_rect["w"] - 2.0, x + dx))
+        y = max(content_rect["y"] + 2.0, min(content_rect["y"] + content_rect["h"] - 2.0, y + dy))
+    return (round(x, 2), round(y, 2))
+
+
+def generate_bezier_path(
+    start_xy: tuple[float, float],
+    end_xy: tuple[float, float],
+    *,
+    duration_ms: int = 160,
+    steps: int | None = None,
+    humanize: bool = True,
+    rng: random.Random | None = None,
+) -> list[tuple[float, float, float]]:
+    """Generate an organic curved pointer trajectory [(x, y, sleep_sec), ...] with ease-in-out timing."""
+    x0, y0 = float(start_xy[0]), float(start_xy[1])
+    x3, y3 = float(end_xy[0]), float(end_xy[1])
+    dist = math.hypot(x3 - x0, y3 - y0)
+    if steps is None:
+        steps = max(4, min(28, int(round(max(duration_ms / 14.0, dist / 24.0)))))
+    if steps <= 1:
+        return [(x3, y3, max(0.005, duration_ms / 1000.0))]
+
+    r = rng or random
+    # Control points bow gently perpendicular to line of travel (mimics wrist/finger arc)
+    dx, dy = x3 - x0, y3 - y0
+    nx, ny = (-dy, dx) if dist > 1e-3 else (0.0, 0.0)
+    if dist > 1e-3:
+        nx /= dist
+        ny /= dist
+    arc = min(22.0, dist * 0.12) * (r.uniform(-1.0, 1.0) if humanize else 0.0)
+    c1x = x0 + dx * 0.30 + nx * arc
+    c1y = y0 + dy * 0.30 + ny * arc
+    c2x = x0 + dx * 0.72 + nx * (arc * 0.55)
+    c2y = y0 + dy * 0.72 + ny * (arc * 0.55)
+
+    total_s = max(0.03, float(duration_ms) / 1000.0)
+    weights: list[float] = []
+    pts: list[tuple[float, float]] = []
+    for i in range(1, steps + 1):
+        u = i / float(steps)
+        # Smoothstep ease-in-out: accelerates smoothly then decelerates into target
+        t = u * u * (3.0 - 2.0 * u)
+        omt = 1.0 - t
+        px = (omt**3) * x0 + 3 * (omt**2) * t * c1x + 3 * omt * (t**2) * c2x + (t**3) * x3
+        py = (omt**3) * y0 + 3 * (omt**2) * t * c1y + 3 * omt * (t**2) * c2y + (t**3) * y3
+        if humanize and i < steps:
+            px += r.uniform(-0.8, 0.8)
+            py += r.uniform(-0.8, 0.8)
+        pts.append((round(px, 2), round(py, 2)))
+        w = 1.0 + (0.35 * abs(u - 0.5)) + (r.uniform(-0.12, 0.12) if humanize else 0.0)
+        weights.append(max(0.2, w))
+
+    w_sum = sum(weights) or 1.0
+    return [(px, py, round(total_s * (w / w_sum), 4)) for (px, py), w in zip(pts, weights)]
+
+
+# ---------------------------------------------------------------------------
+# macOS Permission & Live Window Driver
+# ---------------------------------------------------------------------------
+
+
+def check_macos_permissions() -> dict[str, Any]:
+    """Check Accessibility & Screen Recording permissions on macOS without prompting unexpectedly."""
+    if sys.platform != "darwin":
+        return {
+            "platform": sys.platform,
+            "accessibility": False,
+            "screen_recording": False,
+            "ready": False,
+            "hint": "macOS-only check",
+        }
+    acc_ok = False
+    scr_ok = False
+    try:
+        from ApplicationServices import AXIsProcessTrusted  # type: ignore
+
+        acc_ok = bool(AXIsProcessTrusted())
+    except Exception:
+        try:
+            import ctypes
+
+            lib = ctypes.cdll.LoadLibrary(
+                "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
+            )
+            lib.AXIsProcessTrusted.restype = ctypes.c_bool
+            acc_ok = bool(lib.AXIsProcessTrusted())
+        except Exception:
+            acc_ok = False
+
+    try:
+        import Quartz  # type: ignore
+
+        if hasattr(Quartz, "CGPreflightScreenCaptureAccess"):
+            scr_ok = bool(Quartz.CGPreflightScreenCaptureAccess())
+        else:
+            scr_ok = True
+    except Exception:
+        scr_ok = False
+
+    missing = []
+    if not acc_ok:
+        missing.append("Accessibility (Trợ năng)")
+    if not scr_ok:
+        missing.append("Screen Recording (Ghi màn hình)")
+    return {
+        "platform": "darwin",
+        "accessibility": acc_ok,
+        "screen_recording": scr_ok,
+        "ready": bool(acc_ok and scr_ok),
+        "missing": missing,
+        "hint": (
+            "Đủ quyền macOS."
+            if (acc_ok and scr_ok)
+            else f"Cần bật quyền macOS: {', '.join(missing)} trong System Settings -> Privacy & Security."
+        ),
+    }
+
+
+def open_macos_permission_pane(kind: str = "accessibility") -> bool:
+    """Open the exact macOS System Settings privacy pane in 1 click."""
+    if sys.platform != "darwin":
+        return False
+    url = (
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+        if kind in ("screen", "screen_recording")
+        else "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+    )
+    try:
+        subprocess.Popen(["open", url])
+        return True
+    except Exception:
+        return False
+
+
+class MacMirroringDriver:
+    """Live controller targeting Apple's native iPhone Mirroring window on macOS 15+."""
+
+    def __init__(self, *, humanize: bool = True) -> None:
+        self.humanize = bool(humanize)
+        self._last_cursor: tuple[float, float] | None = None
+        self._last_window: dict[str, Any] | None = None
+
+    def launch_app(self) -> tuple[bool, str]:
+        if sys.platform != "darwin":
+            return False, "iPhone Mirroring only runs on macOS 15+."
+        try:
+            subprocess.Popen(["open", "-a", MIRRORING_APP_NAME])
+            return True, "Launched iPhone Mirroring"
+        except Exception as exc:
+            return False, f"Cannot launch iPhone Mirroring: {exc}"
+
+    def find_window(self) -> dict[str, Any] | None:
+        """Locate active com.apple.ScreenContinuity window dynamically."""
+        if sys.platform != "darwin":
+            return None
+        try:
+            import Cocoa  # type: ignore
+            import Quartz  # type: ignore
+        except Exception:
+            return None
+
+        apps = Cocoa.NSRunningApplication.runningApplicationsWithBundleIdentifier_(MIRRORING_BUNDLE_ID)
+        if not apps:
+            return None
+        pid = int(apps[0].processIdentifier())
+        opts = Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements
+        wlist = Quartz.CGWindowListCopyWindowInfo(opts, Quartz.kCGNullWindowID) or []
+
+        best: dict[str, Any] | None = None
+        best_area = 0.0
+        for item in wlist:
+            if int(item.get("kCGWindowOwnerPID", -1)) != pid:
+                continue
+            b = item.get("kCGWindowBounds") or {}
+            w = float(b.get("Width", 0.0))
+            h = float(b.get("Height", 0.0))
+            if w < 180.0 or h < 320.0:
+                continue
+            area = w * h
+            if area > best_area:
+                best_area = area
+                raw_bounds = {
+                    "x": float(b.get("X", 0.0)),
+                    "y": float(b.get("Y", 0.0)),
+                    "w": w,
+                    "h": h,
+                }
+                content = compute_mirroring_content_rect(raw_bounds)
+                best = {
+                    "window_id": int(item.get("kCGWindowNumber", 0)),
+                    "pid": pid,
+                    "title": str(item.get("kCGWindowName") or MIRRORING_APP_NAME),
+                    "bounds": raw_bounds,
+                    "content": content,
+                }
+        self._last_window = best
+        return best
+
+    def _activate_window(self, pid: int) -> None:
+        try:
+            import Cocoa  # type: ignore
+
+            app = Cocoa.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+            if app is not None:
+                app.activateWithOptions_(Cocoa.NSApplicationActivateIgnoringOtherApps)
+                time.sleep(0.06)
+        except Exception:
+            pass
+
+    def capture_image(self) -> tuple[Image.Image | None, dict[str, Any]]:
+        """Capture clean iPhone content frame (cropped below titlebar)."""
+        win = self.find_window()
+        if not win:
+            return None, {"ok": False, "error": "iPhone Mirroring window not open or not visible"}
+        wid = int(win["window_id"])
+        bounds = win["bounds"]
+        content = win["content"]
+
+        # Method 1: Fast native screencapture -l <wid> (compatible with macOS 15+ ScreenCaptureKit)
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(prefix="ar_mirror_", suffix=".png", delete=False) as tf:
+                tmp_path = Path(tf.name)
+            proc = subprocess.run(
+                ["screencapture", "-l", str(wid), "-x", "-o", str(tmp_path)],
+                capture_output=True,
+                timeout=4.0,
+            )
+            if proc.returncode == 0 and tmp_path.exists() and tmp_path.stat().st_size > 200:
+                with Image.open(tmp_path) as raw_im:
+                    im = raw_im.convert("RGB")
+                # Crop macOS titlebar proportionally to Retina backing scale
+                scale_y = im.height / max(1.0, bounds["h"])
+                crop_top = int(round((content["y"] - bounds["y"]) * scale_y))
+                if 0 < crop_top < im.height - 60:
+                    im = im.crop((0, crop_top, im.width, im.height))
+                return im, {
+                    "ok": True,
+                    "window_id": wid,
+                    "width": im.width,
+                    "height": im.height,
+                    "video_size": f"{im.width}x{im.height}",
+                }
+        except Exception as exc:
+            return None, {"ok": False, "error": f"Screen capture error: {exc}"}
+        finally:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        return None, {"ok": False, "error": "Screen Recording permission required or Mirroring window minimized"}
+
+    def _post_mouse(self, event_type: int, x: float, y: float, button: int = 0) -> None:
+        import Quartz  # type: ignore
+
+        ev = Quartz.CGEventCreateMouseEvent(None, event_type, (float(x), float(y)), button)
+        if ev is not None:
+            Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+
+    def _glide_to(self, target_xy: tuple[float, float], *, duration_ms: int = 120) -> None:
+        import Quartz  # type: ignore
+
+        start = self._last_cursor
+        if start is None:
+            try:
+                loc = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
+                start = (float(loc.x), float(loc.y))
+            except Exception:
+                start = (target_xy[0] - 25.0, target_xy[1] - 18.0)
+
+        if self.humanize:
+            path = generate_bezier_path(start, target_xy, duration_ms=duration_ms, humanize=True)
+            for px, py, delay in path:
+                self._post_mouse(Quartz.kCGEventMouseMoved, px, py)
+                time.sleep(delay)
+        else:
+            self._post_mouse(Quartz.kCGEventMouseMoved, target_xy[0], target_xy[1])
+            time.sleep(0.015)
+        self._last_cursor = target_xy
+
+    def tap(self, u: float, v: float, *, hold_ms: int = 85, count: int = 1) -> tuple[bool, str]:
+        win = self.find_window()
+        if not win:
+            return False, "iPhone Mirroring window not found"
+        self._activate_window(win["pid"])
+        import Quartz  # type: ignore
+
+        tx, ty = map_normalized_to_screen(u, v, win["content"], humanize=self.humanize)
+        self._glide_to((tx, ty), duration_ms=random.randint(90, 165) if self.humanize else 30)
+
+        for idx in range(max(1, int(count))):
+            actual_hold = hold_ms + (random.randint(-14, 24) if self.humanize else 0)
+            actual_hold = max(35, actual_hold)
+            self._post_mouse(Quartz.kCGEventLeftMouseDown, tx, ty, Quartz.kCGMouseButtonLeft)
+            time.sleep(actual_hold / 1000.0)
+            self._post_mouse(Quartz.kCGEventLeftMouseUp, tx, ty, Quartz.kCGMouseButtonLeft)
+            if idx + 1 < count:
+                time.sleep(random.uniform(0.075, 0.13) if self.humanize else 0.08)
+        return True, f"Mirroring tapped ({u:.3f}, {v:.3f}) -> ({tx:.1f}, {ty:.1f})"
+
+    def swipe(
+        self,
+        u1: float,
+        v1: float,
+        u2: float,
+        v2: float,
+        *,
+        duration_ms: int = 320,
+    ) -> tuple[bool, str]:
+        win = self.find_window()
+        if not win:
+            return False, "iPhone Mirroring window not found"
+        self._activate_window(win["pid"])
+        import Quartz  # type: ignore
+
+        p1 = map_normalized_to_screen(u1, v1, win["content"], humanize=self.humanize)
+        p2 = map_normalized_to_screen(u2, v2, win["content"], humanize=self.humanize)
+        self._glide_to(p1, duration_ms=random.randint(80, 140) if self.humanize else 25)
+        self._post_mouse(Quartz.kCGEventLeftMouseDown, p1[0], p1[1], Quartz.kCGMouseButtonLeft)
+        time.sleep(random.uniform(0.025, 0.055) if self.humanize else 0.02)
+
+        path = generate_bezier_path(p1, p2, duration_ms=max(120, int(duration_ms)), humanize=self.humanize)
+        for px, py, delay in path:
+            self._post_mouse(Quartz.kCGEventLeftMouseDragged, px, py, Quartz.kCGMouseButtonLeft)
+            time.sleep(delay)
+        time.sleep(random.uniform(0.02, 0.05) if self.humanize else 0.015)
+        self._post_mouse(Quartz.kCGEventLeftMouseUp, p2[0], p2[1], Quartz.kCGMouseButtonLeft)
+        self._last_cursor = p2
+        return True, f"Mirroring swiped ({u1:.2f},{v1:.2f}) -> ({u2:.2f},{v2:.2f})"
+
+    def scroll(self, delta: int, *, u: float = 0.5, v: float = 0.5, steps: int = 4) -> tuple[bool, str]:
+        win = self.find_window()
+        if not win:
+            return False, "iPhone Mirroring window not found"
+        self._activate_window(win["pid"])
+        import Quartz  # type: ignore
+
+        tx, ty = map_normalized_to_screen(u, v, win["content"], humanize=self.humanize)
+        self._glide_to((tx, ty), duration_ms=80)
+        n = max(1, int(steps))
+        for _ in range(n):
+            ev = Quartz.CGEventCreateScrollWheelEvent(None, Quartz.kCGScrollEventUnitLine, 1, int(delta))
+            if ev is not None:
+                Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+            time.sleep(random.uniform(0.045, 0.085) if self.humanize else 0.04)
+        return True, f"Mirroring scrolled delta={delta} x{n}"
+
+    def _send_cmd_key(self, keycode: int) -> tuple[bool, str]:
+        win = self.find_window()
+        if not win:
+            return False, "iPhone Mirroring window not found"
+        self._activate_window(win["pid"])
+        import Quartz  # type: ignore
+
+        ev_down = Quartz.CGEventCreateKeyboardEvent(None, keycode, True)
+        ev_up = Quartz.CGEventCreateKeyboardEvent(None, keycode, False)
+        Quartz.CGEventSetFlags(ev_down, Quartz.kCGEventFlagMaskCommand)
+        Quartz.CGEventSetFlags(ev_up, Quartz.kCGEventFlagMaskCommand)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev_down)
+        time.sleep(0.04)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev_up)
+        return True, f"Sent Cmd+keycode({keycode})"
+
+    def home(self) -> tuple[bool, str]:
+        # macOS iPhone Mirroring shortcut: Cmd+1 = Home Screen
+        return self._send_cmd_key(18)  # kVK_ANSI_1 = 18
+
+    def app_switcher(self) -> tuple[bool, str]:
+        return self._send_cmd_key(19)  # kVK_ANSI_2 = 19
+
+    def spotlight(self) -> tuple[bool, str]:
+        return self._send_cmd_key(20)  # kVK_ANSI_3 = 20
+
+    def paste_text(self, text: str) -> tuple[bool, str]:
+        """Set macOS clipboard (Universal Clipboard syncs natively to iPhone Mirroring) & press Cmd+V."""
+        if sys.platform != "darwin":
+            return False, "macOS only"
+        try:
+            subprocess.run(["pbcopy"], input=text.encode("utf-8"), check=True, timeout=3.0)
+            time.sleep(0.08)
+            ok, msg = self._send_cmd_key(9)  # kVK_ANSI_V = 9
+            return ok, f"Pasted {len(text)} chars via macOS clipboard ({msg})"
+        except Exception as exc:
+            return False, f"Clipboard paste error: {exc}"

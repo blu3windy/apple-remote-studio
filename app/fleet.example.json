@@ -1,0 +1,26 @@
+[
+  {
+    "id": "local-device",
+    "name": "Local Device",
+    "bridge_url": "http://127.0.0.1:18765",
+    "profile": "auto",
+    "ssh_tunnel_host": "",
+    "tunnel_local_port": 18765,
+    "tags": [
+      "Local"
+    ],
+    "enabled": true
+  },
+  {
+    "id": "remote-pc",
+    "name": "Remote PC (Tailscale Example)",
+    "bridge_url": "http://100.64.0.10:18765",
+    "profile": "auto",
+    "ssh_tunnel_host": "",
+    "tunnel_local_port": 18765,
+    "tags": [
+      "Tailscale"
+    ],
+    "enabled": false
+  }
+]

@@ -1,0 +1,143 @@
+/*
+ * Apple Remote Studio — ESP32-S3 USB-to-BLE HID Bridge Firmware (v6.0)
+ *
+ * Allows macOS (where Apple blocks software BLE HID 0x1812) or any PC to control
+ * iPhone / iPad via standard native Bluetooth Mouse/Touch/Home/Keyboard HID reports.
+ *
+ * Hardware: Any ~$5 ESP32-S3 USB dongle / DevKit (plugged directly into Mac/PC USB).
+ * Libraries (Arduino IDE / PlatformIO):
+ *   - NimBLE-Arduino (>= 1.4.2)
+ *
+ * Serial Protocol (USB CDC 115200 baud):
+ *   [0xAA, 0x55, report_id, payload_len, payload..., crc8_maxim]
+ *   Report ID 1: Relative Mouse + Wheel (4 bytes: buttons, dx, dy, wheel)
+ *   Report ID 2: Absolute Touch Digitizer (6 bytes: tip_id, x_lo, x_hi, y_lo, y_hi, count)
+ *   Report ID 3: Absolute Mouse Pointer (5 bytes: buttons, x_lo, x_hi, y_lo, y_hi) [iOS AssistiveTouch]
+ *   Report ID 4: Consumer Control AC Home (1 byte: bit0=Home)
+ *   Report ID 5: Standard USB HID Keyboard (8 bytes: mod, 0, k1..k6)
+ */
+
+#include <Arduino.h>
+#include <NimBLEDevice.h>
+#include <NimBLEHIDDevice.h>
+
+static const uint8_t HID_REPORT_MAP[] = {
+  // Report ID 1: Relative Mouse + Wheel
+  0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x85, 0x01, 0x09, 0x01, 0xA1, 0x00,
+  0x05, 0x09, 0x19, 0x01, 0x29, 0x03, 0x15, 0x00, 0x25, 0x01, 0x95, 0x03, 0x75, 0x01, 0x81, 0x02,
+  0x95, 0x01, 0x75, 0x05, 0x81, 0x03,
+  0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x03, 0x81, 0x06,
+  0xC0, 0xC0,
+
+  // Report ID 2: Single-finger Absolute Touch Digitizer (iPadOS)
+  0x05, 0x0D, 0x09, 0x04, 0xA1, 0x01, 0x85, 0x02, 0x09, 0x22, 0xA1, 0x02,
+  0x09, 0x42, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02,
+  0x09, 0x32, 0x81, 0x02, 0x75, 0x06, 0x95, 0x01, 0x81, 0x03,
+  0x05, 0x01, 0x26, 0xFF, 0x7F, 0x75, 0x10, 0x95, 0x01, 0x09, 0x30, 0x81, 0x02,
+  0x09, 0x31, 0x81, 0x02, 0x05, 0x0D, 0x09, 0x54, 0x15, 0x00, 0x25, 0x01, 0x75, 0x08, 0x95, 0x01, 0x81, 0x02,
+  0xC0, 0xC0,
+
+  // Report ID 3: Absolute Mouse Pointer (iOS 18-26 AssistiveTouch)
+  0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x85, 0x03, 0x09, 0x01, 0xA1, 0x00,
+  0x05, 0x09, 0x19, 0x01, 0x29, 0x03, 0x15, 0x00, 0x25, 0x01, 0x95, 0x03, 0x75, 0x01, 0x81, 0x02,
+  0x95, 0x01, 0x75, 0x05, 0x81, 0x03,
+  0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x00, 0x26, 0xFF, 0x7F, 0x75, 0x10, 0x95, 0x02, 0x81, 0x02,
+  0xC0, 0xC0,
+
+  // Report ID 4: Consumer Control (AC Home)
+  0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x04,
+  0x0A, 0x23, 0x02, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02,
+  0x75, 0x07, 0x95, 0x01, 0x81, 0x03, 0xC0,
+
+  // Report ID 5: Keyboard
+  0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x85, 0x05,
+  0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02,
+  0x95, 0x01, 0x75, 0x08, 0x81, 0x03,
+  0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x25, 0x65, 0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x81, 0x00,
+  0xC0
+};
+
+static NimBLEHIDDevice* g_hid = nullptr;
+static NimBLECharacteristic* g_reports[6] = {nullptr};
+static bool g_connected = false;
+
+class ServerCB : public NimBLEServerCallbacks {
+  void onConnect(NimBLEServer* srv) override { g_connected = true; }
+  void onDisconnect(NimBLEServer* srv) override {
+    g_connected = false;
+    NimBLEDevice::startAdvertising();
+  }
+};
+
+static uint8_t crc8_maxim(const uint8_t* data, size_t len) {
+  uint8_t crc = 0;
+  for (size_t i = 0; i < len; ++i) {
+    crc ^= data[i];
+    for (int b = 0; b < 8; ++b) {
+      crc = (crc & 0x01) ? ((crc >> 1) ^ 0x8C) : (crc >> 1);
+    }
+  }
+  return crc;
+}
+
+void setup() {
+  Serial.begin(115200);
+  NimBLEDevice::init("AppleRemote-HID");
+  NimBLEDevice::setSecurityAuth(true, false, true);
+
+  NimBLEServer* srv = NimBLEDevice::createServer();
+  srv->setCallbacks(new ServerCB());
+
+  g_hid = new NimBLEHIDDevice(srv);
+  g_hid->manufacturer()->setValue("AppleRemoteStudio");
+  g_hid->pnp(0x02, 0x05AC, 0x022C, 0x0100);
+  g_hid->hidInfo(0x00, 0x01);
+  g_hid->reportMap((uint8_t*)HID_REPORT_MAP, sizeof(HID_REPORT_MAP));
+
+  for (uint8_t id = 1; id <= 5; ++id) {
+    g_reports[id] = g_hid->inputReport(id);
+  }
+  g_hid->startServices();
+  g_hid->setBatteryLevel(100);
+
+  NimBLEAdvertising* adv = srv->getAdvertising();
+  adv->setAppearance(HID_MOUSE);
+  adv->addServiceUUID(g_hid->hidService()->getUUID());
+  adv->start();
+}
+
+void loop() {
+  static uint8_t state = 0;
+  static uint8_t rid = 0;
+  static uint8_t plen = 0;
+  static uint8_t idx = 0;
+  static uint8_t buf[36];
+
+  while (Serial.available()) {
+    uint8_t c = (uint8_t)Serial.read();
+    if (state == 0) {
+      if (c == 0xAA) state = 1;
+    } else if (state == 1) {
+      state = (c == 0x55) ? 2 : (c == 0xAA ? 1 : 0);
+    } else if (state == 2) {
+      rid = c;
+      buf[0] = c;
+      state = 3;
+    } else if (state == 3) {
+      plen = c;
+      buf[1] = c;
+      idx = 0;
+      state = (plen <= 32) ? (plen == 0 ? 5 : 4) : 0;
+    } else if (state == 4) {
+      buf[2 + idx++] = c;
+      if (idx >= plen) state = 5;
+    } else if (state == 5) {
+      if (crc8_maxim(buf, 2 + plen) == c && g_connected && rid >= 1 && rid <= 5 && g_reports[rid]) {
+        g_reports[rid]->setValue(buf + 2, plen);
+        g_reports[rid]->notify();
+      }
+      state = 0;
+    }
+  }
+  delay(1);
+}
