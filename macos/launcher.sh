@@ -15,6 +15,8 @@ PORT="${APPLE_REMOTE_PORT:-18765}"
 
 PY="$RES/runtime/$RT/python/bin/python3"
 export PATH="$RES/runtime/$RT/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+export LANG="en_US.UTF-8"
+export LC_ALL="en_US.UTF-8"
 export PYTHONDONTWRITEBYTECODE=1
 export PYTHONNOUSERSITE=1
 export APPLE_REMOTE_HOME="$SUP"

@@ -628,7 +628,7 @@ class MacMirroringDriver:
         "~": (50, True),
     }
 
-    def type_text(self, text: str, *, delay_ms: int = 18, press_enter: bool = False) -> tuple[bool, str]:
+    def type_text(self, text: str, *, delay_ms: int = 28, press_enter: bool = False) -> tuple[bool, str]:
         """Send real macOS hardware virtual keycodes (works 100% in iPhone Mirroring Spotlight & text fields)."""
         win = self.find_window(use_cache=True)
         if not win:
@@ -665,6 +665,7 @@ class MacMirroringDriver:
                         Quartz.CGEventPost(Quartz.kCGHIDEventTap, k_up)
                         time.sleep(0.012)
                         Quartz.CGEventPost(Quartz.kCGHIDEventTap, sh_up)
+                        time.sleep(0.025)
                     else:
                         k_dn = Quartz.CGEventCreateKeyboardEvent(None, kc, True)
                         k_up = Quartz.CGEventCreateKeyboardEvent(None, kc, False)
@@ -699,7 +700,7 @@ class MacMirroringDriver:
         time.sleep(0.04)
         self._send_key(51, flags=0, hold_ms=30)  # Backspace
         time.sleep(0.06)
-        ok_t, msg_t = self.type_text(name, delay_ms=16, press_enter=False)
+        ok_t, msg_t = self.type_text(name, delay_ms=28, press_enter=False)
         if not ok_t:
             return False, msg_t
         time.sleep(0.45)

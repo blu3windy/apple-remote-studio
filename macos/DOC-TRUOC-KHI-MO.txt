@@ -7,10 +7,12 @@ HƯỚNG DẪN CÀI ĐẶT NHANH — APPLE REMOTE STUDIO (macOS)
    - Mở Applications -> Chuột phải vào "Apple Remote" -> chọn "Open" -> bấm "Open"
      (nếu macOS báo cảnh báo nhà phát triển chưa xác minh, vào System Settings -> Privacy & Security -> bấm "Open Anyway").
 
-3. Giao diện Apple Remote Studio sẽ tự mở ngay (không cần cài Python, Homebrew hay gõ lệnh):
-   - macOS 15+ (Apple Silicon): chọn "iPhone Mirroring (0đ)" -> bấm 2 nút bật quyền Accessibility & Screen Recording trong App.
-   - macOS 11-14 (Intel) hoặc nuôi nhiều iPhone khác Apple ID:
-     + Chọn "Điều Khiển Từ Xa" để điều khiển dàn iPhone cắm trên PC Windows qua Tailscale, HOẶC
+3. Giao diện Apple Remote Studio sẽ tự mở ngay (không cần cài Python, Homebrew hay gõ lệnh — cài 1 lần dùng mãi mãi):
+   - macOS 15+ Sequoia (Apple Silicon hoặc Intel có chip T2): chọn "iPhone Mirroring (0đ)" -> bấm nút bật quyền
+     Accessibility (Trợ năng) & Screen Recording (Ghi màn hình) -> gạt ON cho Apple Remote / python3 -> bấm nút
+     "🔄 Áp Dụng & Kiểm Tra Quyền" (app tự khởi động lại 2 giây là xanh sẵn sàng 100%).
+   - macOS 11-14 hoặc nuôi nhiều iPhone khác Apple ID:
+     + Chọn "Điều Khiển Từ Xa" để điều khiển dàn iPhone cắm trên PC Windows/Mac khác qua Tailscale, HOẶC
      + Cắm cục USB Bluetooth ESP32-S3 (~120k) để điều khiển trực tiếp không cần chung Apple ID.
 
 4. Tự động cập nhật từ GitHub:
