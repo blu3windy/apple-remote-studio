@@ -416,26 +416,52 @@ class MacMirroringDriver:
         *,
         duration_ms: int = 320,
     ) -> tuple[bool, str]:
+        """Translate normalized finger swipe (u1,v1)->(u2,v2) into Apple iPhone Mirroring scroll-wheel events.
+
+        On macOS 15+ Sequoia, iPhone Mirroring ignores left-mouse-drag for feed scrolling and instead
+        expects smooth multi-step CGEventCreateScrollWheelEvent (pixel units, 2-axis vertical + horizontal).
+        Finger swipe UP (v2 < v1) scrolls feed DOWN (negative wheel dy); swipe LEFT (u2 < u1) scrolls RIGHT (negative dx).
+        """
         win = self.find_window()
         if not win:
             return False, "iPhone Mirroring window not found"
         self._activate_window(win["pid"])
         import Quartz  # type: ignore
 
-        p1 = map_normalized_to_screen(u1, v1, win["content"], humanize=self.humanize)
-        p2 = map_normalized_to_screen(u2, v2, win["content"], humanize=self.humanize)
-        self._glide_to(p1, duration_ms=random.randint(80, 140) if self.humanize else 25)
-        self._post_mouse(Quartz.kCGEventLeftMouseDown, p1[0], p1[1], Quartz.kCGMouseButtonLeft)
-        time.sleep(random.uniform(0.025, 0.055) if self.humanize else 0.02)
+        c = win["content"]
+        mid_u = (float(u1) + float(u2)) * 0.5
+        mid_v = (float(v1) + float(v2)) * 0.5
+        anchor = map_normalized_to_screen(mid_u, mid_v, c, humanize=self.humanize)
+        self._glide_to(anchor, duration_ms=random.randint(70, 120) if self.humanize else 25)
 
-        path = generate_bezier_path(p1, p2, duration_ms=max(120, int(duration_ms)), humanize=self.humanize)
-        for px, py, delay in path:
-            self._post_mouse(Quartz.kCGEventLeftMouseDragged, px, py, Quartz.kCGMouseButtonLeft)
-            time.sleep(delay)
-        time.sleep(random.uniform(0.02, 0.05) if self.humanize else 0.015)
-        self._post_mouse(Quartz.kCGEventLeftMouseUp, p2[0], p2[1], Quartz.kCGMouseButtonLeft)
-        self._last_cursor = p2
-        return True, f"Mirroring swiped ({u1:.2f},{v1:.2f}) -> ({u2:.2f},{v2:.2f})"
+        total_dx = (float(u2) - float(u1)) * float(c["w"])
+        total_dy = (float(v2) - float(v1)) * float(c["h"])
+        steps = max(6, min(24, int(round(max(120, int(duration_ms)) / 24.0))))
+        step_sleep = max(0.012, (max(120, int(duration_ms)) / 1000.0) / steps)
+
+        # Bell-shaped ease-in-out weights so scroll accelerates & coasts naturally like a real thumb
+        raw_w = [math.sin(math.pi * (i + 0.5) / steps) for i in range(steps)]
+        w_sum = sum(raw_w) or 1.0
+        for w in raw_w:
+            frac = w / w_sum
+            sdy = int(round(total_dy * frac * 1.35))
+            sdx = int(round(total_dx * frac * 1.35))
+            if sdy == 0 and abs(total_dy) > 12:
+                sdy = -1 if total_dy < 0 else 1
+            if sdx == 0 and abs(total_dx) > 12:
+                sdx = -1 if total_dx < 0 else 1
+            ev = Quartz.CGEventCreateScrollWheelEvent(
+                None,
+                Quartz.kCGScrollEventUnitPixel,
+                2,
+                sdy,
+                sdx,
+            )
+            if ev is not None:
+                Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+            jitter = random.uniform(0.85, 1.15) if self.humanize else 1.0
+            time.sleep(step_sleep * jitter)
+        return True, f"Mirroring swiped ({u1:.2f},{v1:.2f}) -> ({u2:.2f},{v2:.2f}) via scroll-wheel ({steps} steps)"
 
     def scroll(self, delta: int, *, u: float = 0.5, v: float = 0.5, steps: int = 4) -> tuple[bool, str]:
         win = self.find_window()
