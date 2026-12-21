@@ -12,8 +12,8 @@
 ### Trên macOS (Khuyên dùng bản `.dmg` cài 1 lần)
 - **Hệ điều hành:** macOS 11+ (cả chip **Apple Silicon M1/M2/M3/M4** lẫn **Intel x86_64**).
 - **Chế độ `iPhone Mirroring (0đ)` (Khuyên dùng):**
-  - **macOS 15.0 Sequoia trở lên** trên Mac **Apple Silicon** hoặc **Intel có chip Apple T2** (MacBook Pro 2018–2020, iMac Pro, Mac mini 2018...).
-  - **iPhone chạy iOS 18+**, đăng nhập cùng Apple ID với máy Mac, bật Wi-Fi + Bluetooth, và **khóa màn hình iPhone** khi điều khiển.
+  - **macOS 15 Sequoia trở lên** (bản khuyến nghị `15.8.3`, chip Apple Silicon M1–M4 hoặc Intel có chip Apple T2) — **[Tải macOS Sequoia chính chủ (App Store)](https://apps.apple.com/us/app/macos-sequoia/id6596773750)** · [Trang tải Apple Support](https://support.apple.com/en-us/102662)
+  - **iPhone chạy iOS 18 trở lên**, đăng nhập cùng Apple ID với Mac, bật Wi-Fi + Bluetooth, khóa màn hình iPhone khi điều khiển.
 - **Chế độ `USB ESP32-S3` / `Điều Khiển Từ Xa`:** Chạy được trên mọi máy macOS 11+ (không cần chung Apple ID).
 - **Không cần cài thêm gì:** File `.dmg` đã đóng gói sẵn **Python 3.12 (x86_64 + arm64)**, **FFmpeg / FFprobe**, **Pillow**, **PySerial** và **PyObjC** (Apple Vision / Quartz / Cocoa).
 
