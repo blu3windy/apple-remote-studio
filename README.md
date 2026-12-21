@@ -1,17 +1,9 @@
-# Apple Remote Studio v6.1 (macOS + Windows)
+# Apple Remote Studio v6.1
 
-Công cụ điều khiển iPhone / iPad **không cần jailbreak, không cần Xcode/WDA**, tích hợp **Remote Studio Web App** (PC/Mac Command Center + iPhone Home Screen PWA), **OCR cục bộ siêu nhanh** (Apple Vision / Windows WinRT), **Media Inbox 1 chạm**, **Tailscale Direct API** và **Tự động cập nhật 1 chạm từ GitHub**.
+Điều khiển iPhone / iPad không cần jailbreak (macOS + Windows), kèm Web Studio, OCR cục bộ và 1-click Update.
 
----
-
-## ⬇️ TẢI NGAY BỘ CÀI ĐẶT CHÍNH THỨC (v6.1.2 — Bấm là tải luôn!)
-
-| Máy bạn đang dùng | Bấm nút để tải trực tiếp (không cần mở Assets) | Cách mở |
-|---|---|---|
-| **🍎 macOS** *(MacBook / iMac / Mac mini — M1/M2/M3/M4 & Intel)* | [![Tải cho macOS](https://img.shields.io/badge/🍎_TẢI_BẢN_MAC_(.DMG)-163_MB-0A84FF?style=for-the-badge)](https://github.com/blu3windy/apple-remote-studio/releases/download/v6.1.2/Apple-Remote-Studio-6.1.2.dmg)<br>**[👉 Bấm tải Apple-Remote-Studio-6.1.2.dmg](https://github.com/blu3windy/apple-remote-studio/releases/download/v6.1.2/Apple-Remote-Studio-6.1.2.dmg)** | Mở `.dmg` → kéo **Apple Remote.app** vào **Applications** |
-| **🪟 Windows PC** *(Windows 10 / 11)* | [![Tải cho Windows](https://img.shields.io/badge/🪟_TẢI_BẢN_WINDOWS_(.ZIP)-323_KB-16A34A?style=for-the-badge)](https://github.com/blu3windy/apple-remote-studio/releases/download/v6.1.2/Apple-Remote-Studio-6.1.2-Windows.zip)<br>**[👉 Bấm tải Apple-Remote-Studio-6.1.2-Windows.zip](https://github.com/blu3windy/apple-remote-studio/releases/download/v6.1.2/Apple-Remote-Studio-6.1.2-Windows.zip)** | Giải nén → chạy `pip install -r requirements-windows.txt` → mở **`iPad-Remote.bat`** |
-
-> 💡 **Cài đúng 1 lần duy nhất:** Về sau có phiên bản mới chỉ cần bấm nút **`⬆️ Update`** góc trên bên phải App là tự cập nhật trong 3 giây (hoặc xem tất cả các bản tại [Releases](https://github.com/blu3windy/apple-remote-studio/releases/latest)).
+[![Tải cho macOS](https://img.shields.io/badge/🍎_TẢI_BẢN_MAC_(.DMG)-163_MB-0A84FF?style=for-the-badge)](https://github.com/blu3windy/apple-remote-studio/releases/download/v6.1.2/Apple-Remote-Studio-6.1.2.dmg)
+[![Tải cho Windows](https://img.shields.io/badge/🪟_TẢI_BẢN_WINDOWS_(.ZIP)-323_KB-16A34A?style=for-the-badge)](https://github.com/blu3windy/apple-remote-studio/releases/download/v6.1.2/Apple-Remote-Studio-6.1.2-Windows.zip)
 
 ---
 
