@@ -213,6 +213,34 @@ def check_for_updates(
         assets = data.get("assets") or []
         best = select_best_release_asset(assets)
         has_update = is_newer_version(tag, current_version)
+        # If running from git or self-updating .app code dir and the Release tag is not newer,
+        # also check latest 'main' commit so OTA updates pushed to main are detected immediately.
+        if (not has_update) and (is_git or run_dir):
+            c2, commit_data = _http_get_json(f"https://api.github.com/repos/{clean_repo}/commits/main", timeout=timeout)
+            if c2 == 200 and isinstance(commit_data, dict) and commit_data.get("sha"):
+                remote_sha = str(commit_data.get("sha") or "")[:7]
+                msg = str((commit_data.get("commit") or {}).get("message") or "").splitlines()[0]
+                m_ver = re.search(r"v?(\d+\.\d+\.\d+)", msg)
+                commit_ver = m_ver.group(1) if m_ver else remote_sha
+                has_main_upd = bool(remote_sha and (not local_sha or not remote_sha.startswith(local_sha)))
+                if has_main_upd:
+                    return {
+                        "ok": True,
+                        "source": "github_main",
+                        "repo": clean_repo,
+                        "current_version": current_version,
+                        "latest_version": commit_ver,
+                        "tag_name": tag,
+                        "remote_sha": remote_sha,
+                        "local_sha": local_sha,
+                        "has_update": True,
+                        "release_url": f"https://github.com/{clean_repo}/commit/{remote_sha}",
+                        "download_url": str(best.get("browser_download_url") or "") if best else "",
+                        "asset_name": str(best.get("name") or "") if best else "",
+                        "notes": msg,
+                        "is_git_checkout": is_git,
+                        "apply_mode": "git_pull" if is_git else "github_tarball",
+                    }
         return {
             "ok": True,
             "source": "github_release",
@@ -235,7 +263,7 @@ def check_for_updates(
     if c2 == 200 and isinstance(commit_data, dict) and commit_data.get("sha"):
         remote_sha = str(commit_data.get("sha") or "")[:7]
         msg = str((commit_data.get("commit") or {}).get("message") or "").splitlines()[0]
-        has_upd = bool((is_git or run_dir) and local_sha and remote_sha and not remote_sha.startswith(local_sha))
+        has_upd = bool((is_git or run_dir) and remote_sha and (not local_sha or not remote_sha.startswith(local_sha)))
         return {
             "ok": True,
             "source": "github_main",
@@ -307,7 +335,12 @@ def apply_update(
     run_dir = _run_dir_override()
     if run_dir is not None:
         try:
-            return _apply_github_tarball_update(clean_repo, run_dir, remote_sha=str(info.get("remote_sha") or ""))
+            r_sha = str(info.get("remote_sha") or "").strip()
+            if not r_sha:
+                c_sha, c_dat = _http_get_json(f"https://api.github.com/repos/{clean_repo}/commits/main", timeout=6.0)
+                if c_sha == 200 and isinstance(c_dat, dict) and c_dat.get("sha"):
+                    r_sha = str(c_dat["sha"])[:7]
+            return _apply_github_tarball_update(clean_repo, run_dir, remote_sha=r_sha)
         except Exception as exc:
             return {"ok": False, "mode": "github_tarball", "error": f"Tải cập nhật GitHub thất bại: {exc}"}
 

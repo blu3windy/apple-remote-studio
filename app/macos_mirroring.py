@@ -190,10 +190,34 @@ def check_macos_permissions() -> dict[str, Any]:
     }
 
 
-def open_macos_permission_pane(kind: str = "accessibility") -> bool:
-    """Open the exact macOS System Settings privacy pane in 1 click."""
+def request_macos_permission(kind: str = "accessibility") -> bool:
+    """Prompt macOS to register this app in Accessibility or Screen Recording Privacy list."""
     if sys.platform != "darwin":
         return False
+    k = (kind or "accessibility").strip().lower()
+    if k in ("screen", "screen_recording"):
+        try:
+            import Quartz  # type: ignore
+
+            if hasattr(Quartz, "CGRequestScreenCaptureAccess"):
+                return bool(Quartz.CGRequestScreenCaptureAccess())
+        except Exception:
+            return False
+        return False
+    try:
+        import ApplicationServices  # type: ignore
+
+        opts = {ApplicationServices.kAXTrustedCheckOptionPrompt: True}
+        return bool(ApplicationServices.AXIsProcessTrustedWithOptions(opts))
+    except Exception:
+        return False
+
+
+def open_macos_permission_pane(kind: str = "accessibility") -> bool:
+    """Register app in macOS TCC list and open the exact System Settings privacy pane in 1 click."""
+    if sys.platform != "darwin":
+        return False
+    request_macos_permission(kind)
     url = (
         "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
         if kind in ("screen", "screen_recording")
@@ -260,12 +284,14 @@ class MacMirroringDriver:
                     "h": h,
                 }
                 content = compute_mirroring_content_rect(raw_bounds)
+                aspect = w / max(1.0, h)
                 best = {
                     "window_id": int(item.get("kCGWindowNumber", 0)),
                     "pid": pid,
                     "title": str(item.get("kCGWindowName") or MIRRORING_APP_NAME),
                     "bounds": raw_bounds,
                     "content": content,
+                    "setup_dialog": bool(aspect > 0.72),
                 }
         self._last_window = best
         return best
@@ -420,21 +446,27 @@ class MacMirroringDriver:
             time.sleep(random.uniform(0.045, 0.085) if self.humanize else 0.04)
         return True, f"Mirroring scrolled delta={delta} x{n}"
 
-    def _send_cmd_key(self, keycode: int) -> tuple[bool, str]:
+    def _send_key(self, keycode: int, *, flags: int = 0, hold_ms: int = 40) -> tuple[bool, str]:
         win = self.find_window()
         if not win:
             return False, "iPhone Mirroring window not found"
         self._activate_window(win["pid"])
         import Quartz  # type: ignore
 
-        ev_down = Quartz.CGEventCreateKeyboardEvent(None, keycode, True)
-        ev_up = Quartz.CGEventCreateKeyboardEvent(None, keycode, False)
-        Quartz.CGEventSetFlags(ev_down, Quartz.kCGEventFlagMaskCommand)
-        Quartz.CGEventSetFlags(ev_up, Quartz.kCGEventFlagMaskCommand)
+        ev_down = Quartz.CGEventCreateKeyboardEvent(None, int(keycode), True)
+        ev_up = Quartz.CGEventCreateKeyboardEvent(None, int(keycode), False)
+        if flags:
+            Quartz.CGEventSetFlags(ev_down, int(flags))
+            Quartz.CGEventSetFlags(ev_up, int(flags))
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev_down)
-        time.sleep(0.04)
+        time.sleep(max(0.015, float(hold_ms) / 1000.0))
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev_up)
-        return True, f"Sent Cmd+keycode({keycode})"
+        return True, f"Sent keycode({keycode}, flags={flags})"
+
+    def _send_cmd_key(self, keycode: int, *, hold_ms: int = 40) -> tuple[bool, str]:
+        import Quartz  # type: ignore
+
+        return self._send_key(keycode, flags=int(Quartz.kCGEventFlagMaskCommand), hold_ms=hold_ms)
 
     def home(self) -> tuple[bool, str]:
         # macOS iPhone Mirroring shortcut: Cmd+1 = Home Screen
@@ -446,7 +478,7 @@ class MacMirroringDriver:
     def spotlight(self) -> tuple[bool, str]:
         return self._send_cmd_key(20)  # kVK_ANSI_3 = 20
 
-    def paste_text(self, text: str) -> tuple[bool, str]:
+    def paste_text(self, text: str, *, press_enter: bool = False) -> tuple[bool, str]:
         """Set macOS clipboard (Universal Clipboard syncs natively to iPhone Mirroring) & press Cmd+V."""
         if sys.platform != "darwin":
             return False, "macOS only"
@@ -454,6 +486,9 @@ class MacMirroringDriver:
             subprocess.run(["pbcopy"], input=text.encode("utf-8"), check=True, timeout=3.0)
             time.sleep(0.08)
             ok, msg = self._send_cmd_key(9)  # kVK_ANSI_V = 9
+            if ok and press_enter:
+                time.sleep(0.08)
+                self._send_key(36)  # kVK_Return = 36
             return ok, f"Pasted {len(text)} chars via macOS clipboard ({msg})"
         except Exception as exc:
             return False, f"Clipboard paste error: {exc}"

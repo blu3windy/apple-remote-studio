@@ -18,6 +18,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -569,9 +570,27 @@ def launch_windows_mini_app(app_url: str) -> dict[str, Any]:
 
 
 def browse_local_file(kind: str = "video") -> dict[str, Any]:
-    """Open native Windows file picker dialog on the PC (loopback PC Mini App only)."""
+    """Open native OS file picker dialog on the PC/Mac (loopback Studio UI only)."""
+    if sys.platform == "darwin":
+        prompt = "Chọn ảnh Cover 3:4" if kind == "cover" else "Chọn Video MP4"
+        script = f'POSIX path of (choose file with prompt "{prompt}")'
+        try:
+            proc = subprocess.run(
+                ["osascript", "-e", script],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=120,
+            )
+            chosen = (proc.stdout or "").strip()
+            if proc.returncode != 0 or not chosen:
+                return {"ok": False, "cancelled": True, "path": ""}
+            return {"ok": True, "cancelled": False, "path": chosen}
+        except Exception as exc:
+            return {"ok": False, "error": f"macOS file picker error: {exc}"}
     if os.name != "nt":
-        return {"ok": False, "error": "Native file picker is Windows-only"}
+        return {"ok": False, "error": "Native file picker is supported on Windows and macOS"}
     if kind == "cover":
         filt = "Images (*.jpg;*.jpeg;*.png;*.webp)|*.jpg;*.jpeg;*.png;*.webp|All files (*.*)|*.*"
         title = "Chọn ảnh Cover 3:4"
@@ -920,9 +939,11 @@ class StudioHub:
             "shortcut_links": load_shortcut_links(self.shortcut_links_path),
             "urls": {
                 "pc_app": f"http://127.0.0.1:{api_port}/app",
+                "tailscale_app": f"http://{local_st.get('tailscale_ip')}:{api_port}/app" if local_st.get("tailscale_ip") else "",
                 "phone_app": f"http://{lan_ip}:{media_port}/app",
                 "mobileconfig": f"http://{lan_ip}:{media_port}/app/apple-remote-studio.mobileconfig",
                 "lan_ip": lan_ip,
+                "tailscale_ip": local_st.get("tailscale_ip") or "",
                 "media_port": media_port,
             },
         }

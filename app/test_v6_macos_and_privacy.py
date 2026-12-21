@@ -22,6 +22,7 @@ import esp32_hid  # noqa: E402
 import ig_workflow  # noqa: E402
 import macos_backend  # noqa: E402
 import macos_mirroring  # noqa: E402
+import models  # noqa: E402
 import updater  # noqa: E402
 from ai_server import LocalAiServer  # noqa: E402
 from config import AppConfig  # noqa: E402
@@ -137,7 +138,13 @@ class TestUpdaterAndMacEngineHttp(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             cfg = AppConfig(ai_port=0, allow_tailscale_api=False, macos_control_mode="mirroring")
             eng = macos_backend.MacRemoteEngine(cfg)
-            eng._last_frame = Image.new("RGB", (360, 780), (40, 80, 140))
+            from PIL import ImageDraw
+
+            frame = Image.new("RGB", (360, 780), (40, 80, 140))
+            dr = ImageDraw.Draw(frame)
+            for y_i in range(0, 780, 12):
+                dr.rectangle([0, y_i, 360, y_i + 12], fill=((y_i * 7) % 240, (y_i * 3 + 50) % 240, (255 - (y_i % 200))))
+            eng._last_frame = frame
 
             tapped: list[tuple[float, float]] = []
             eng._mirror.tap = lambda u, v, **kw: (tapped.append((u, v)) or True, "ok")  # type: ignore[method-assign]
@@ -163,6 +170,95 @@ class TestUpdaterAndMacEngineHttp(unittest.TestCase):
                 self.assertEqual(c_tap, 200)
                 self.assertTrue(r_tap["ok"])
                 self.assertEqual(tapped, [(0.42, 0.65)])
+
+                # Full v6.0.4 macOS API parity across OCR, guards, scroll, hotkeys, clipboard & batch
+                fake_ocr_data = {
+                    "ok": True,
+                    "engine": "mock_vision",
+                    "lines": [
+                        {"text": "Next", "x": 0.78, "y": 0.08, "w": 0.14, "h": 0.04, "cx": 0.85, "cy": 0.10, "words": [{"text": "Next", "x": 0.78, "y": 0.08, "w": 0.14, "h": 0.04, "cx": 0.85, "cy": 0.10}]},
+                        {"text": "Add AI Label", "x": 0.08, "y": 0.48, "w": 0.40, "h": 0.04, "cx": 0.28, "cy": 0.50, "words": [{"text": "Add", "x": 0.08, "y": 0.48, "w": 0.10, "h": 0.04, "cx": 0.13, "cy": 0.50}]},
+                        {"text": "NO SIM VPN Utah Shop $19", "x": 0.05, "y": 0.02, "w": 0.60, "h": 0.03, "cx": 0.35, "cy": 0.035, "words": []},
+                    ],
+                }
+                eng._ocr.recognize = lambda _im: dict(fake_ocr_data)  # type: ignore[method-assign]
+                eng._mirror.scroll = lambda d, **kw: (True, f"scrolled {d}")  # type: ignore[method-assign]
+                eng._mirror.home = lambda: (True, "home")  # type: ignore[method-assign]
+                eng._mirror.paste_text = lambda t, **kw: (True, f"pasted {len(t)}")  # type: ignore[method-assign]
+                eng._mirror._send_cmd_key = lambda kc, **kw: (True, f"cmd+{kc}")  # type: ignore[method-assign]
+                eng._mirror._send_key = lambda kc, **kw: (True, f"key+{kc}")  # type: ignore[method-assign]
+
+                c_st2, r_st2 = ig_workflow._http_json(base, "POST", "/safe_tap", {"x": 0.50, "y": 0.50, "check_modal": True, "fresh_ocr": True})
+                self.assertEqual(c_st2, 200, f"safe_tap failed: {r_st2}")
+                self.assertTrue(r_st2["ok"])
+
+                c_scr, r_scr = ig_workflow._http_json(base, "POST", "/scroll", {"x": 0.5, "y": 0.5, "wheel": -4, "steps": 3, "delay_ms": 20})
+                self.assertEqual(c_scr, 200, f"scroll failed: {r_scr}")
+
+                c_btn, r_btn = ig_workflow._http_json(base, "POST", "/button", {"button": 2, "report": "abs", "hold_ms": 60})
+                self.assertEqual(c_btn, 200, f"button failed: {r_btn}")
+
+                c_ws, r_ws = ig_workflow._http_json(base, "POST", "/wait_settled", {"timeout": 1.0, "stable_ms": 150, "poll_ms": 50, "max_diff": 0.004})
+                self.assertEqual(c_ws, 200, f"wait_settled failed: {r_ws}")
+
+                c_ht, r_ht = ig_workflow._http_json(base, "POST", "/hid_type", {"text": "Hello Mac", "press_enter": True})
+                self.assertEqual(c_ht, 200, f"hid_type failed: {r_ht}")
+                self.assertTrue(r_ht["ok"])
+
+                c_hk, r_hk = ig_workflow._http_json(base, "POST", "/hid_hotkey", {"combo": "cmd+v", "hold_ms": 40})
+                self.assertEqual(c_hk, 200, f"hid_hotkey failed: {r_hk}")
+                self.assertTrue(r_hk["ok"])
+
+                c_tt, r_tt = ig_workflow._http_json(base, "POST", "/tap_text", {"text": "Next", "exact": True, "timeout": 1.0, "settle": False})
+                self.assertEqual(c_tt, 200, f"tap_text failed: {r_tt}")
+                self.assertTrue(r_tt["ok"])
+
+                c_tg, r_tg = ig_workflow._http_json(base, "POST", "/tap_toggle", {"label": "Add AI Label", "state": "on", "timeout": 1.0})
+                self.assertEqual(c_tg, 200, f"tap_toggle failed: {r_tg}")
+
+                c_wf, r_wf = ig_workflow._http_json(base, "POST", "/wait_for_text", {"text": "Next", "timeout": 1.0, "gone": False})
+                self.assertEqual(c_wf, 200, f"wait_for_text failed: {r_wf}")
+
+                c_s2t, r_s2t = ig_workflow._http_json(base, "POST", "/scroll_to_text", {"text": "Next", "max_swipes": 1, "tap": False})
+                self.assertEqual(c_s2t, 200, f"scroll_to_text failed: {r_s2t}")
+
+                c_gs, r_gs = ig_workflow._http_json(base, "GET", "/guard/screen?fresh=1&preview=1")
+                self.assertEqual(c_gs, 200, f"guard/screen failed: {r_gs}")
+                self.assertIn("blocking_modal", r_gs)
+
+                c_cp, r_cp = ig_workflow._http_json(base, "POST", "/guard/check_preview", {})
+                self.assertIn(c_cp, (200, 409))
+                self.assertIn("ok", r_cp)
+
+                c_tk, r_tk = ig_workflow._http_json(base, "GET", "/guard/tiktok_env?fresh=1")
+                self.assertEqual(c_tk, 200, f"tiktok_env failed: {r_tk}")
+                self.assertIn("tiktok_env", r_tk)
+
+                c_ba, r_ba = ig_workflow._http_json(base, "POST", "/batch", {"steps": [{"action": "sleep", "ms": 20}, {"action": "tap_text", "text": "Next"}, {"action": "home"}]})
+                self.assertEqual(c_ba, 200, f"batch failed: {r_ba}")
+                self.assertEqual(r_ba["executed"], 3)
+
+                # Tailscale IPv4 parser handles macOS ifconfig utun output cleanly
+                self.assertEqual(models.parse_tailscale_ipv4_from_text("utun3: inet 100.64.12.34 --> 100.64.12.34"), "100.64.12.34")
+                self.assertEqual(models.parse_tailscale_ipv4_from_text("en0: inet 192.168.0.50 netmask 0xffffff00"), "")
+
+                # Updater checks main branch SHA even when latest Release tag is older than current_version
+                def _fake_gh(url: str, timeout: float = 6.0):
+                    if url.endswith("/releases/latest"):
+                        return 200, {"tag_name": "v6.0.2", "assets": [], "html_url": "https://github.com/example/repo/releases/tag/v6.0.2"}
+                    if url.endswith("/commits/main"):
+                        return 200, {"sha": "abcdef1234567890", "commit": {"message": "v6.0.4 macOS fixes"}}
+                    return 404, {}
+
+                with mock.patch.object(updater, "_http_get_json", side_effect=_fake_gh), \
+                     mock.patch.object(updater, "_is_git_checkout", return_value=False), \
+                     mock.patch.object(updater, "_run_dir_override", return_value=Path(td)), \
+                     mock.patch.object(updater, "_local_code_sha", return_value="1111111"):
+                    upd_info = updater.check_for_updates(repo="example/repo", current_version="6.0.3")
+                    self.assertTrue(upd_info["ok"])
+                    self.assertTrue(upd_info["has_update"])
+                    self.assertEqual(upd_info["source"], "github_main")
+                    self.assertEqual(upd_info["remote_sha"], "abcdef1")
 
                 with mock.patch.object(AppConfig, "save", return_value=None):
                     c_m, r_m = ig_workflow._http_json(base, "POST", "/hub/api/macos/mode", {"mode": "esp32_hid", "humanize": True})

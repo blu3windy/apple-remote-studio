@@ -159,7 +159,7 @@ pre.code{background:#070a11;border:1px solid var(--line);border-radius:10px;padd
   <div class="brand">
     <img src="/app/icon-180.png" alt="icon">
     <div>
-      <h1>Remote Studio <span style="font-size:10.5px;color:var(--accent)">v6.0</span></h1>
+      <h1>Remote Studio <span id="appVer" style="font-size:10.5px;color:var(--accent)">v6.0</span></h1>
       <small id="subInfo">Đang tải...</small>
     </div>
   </div>
@@ -371,6 +371,10 @@ async function loadAll(showMsg = false) {
   }
   const isFirst = !STATE;
   STATE = r.data;
+  if (STATE.version) {
+    const vEl = document.getElementById("appVer");
+    if (vEl) vEl.textContent = "v" + STATE.version;
+  }
   const clockText = STATE.vn_time || "--:-- VN";
   document.getElementById("vnClock").textContent = IS_PHONE ? clockText.split("·")[0].trim() : clockText;
   if (IS_PHONE) {
@@ -970,6 +974,12 @@ function renderPcSetup(root) {
               <button class="btn ${STATE.local_bridge?.macos_control_mode==='esp32_hid'?'primary':'sm'} sm" onclick="setMacModeUI('esp32_hid')">🔌 USB ESP32-S3 (Nhiều máy)</button>
               <button class="btn ${STATE.local_bridge?.macos_control_mode==='remote_client'?'primary':'sm'} sm" onclick="setMacModeUI('remote_client')">🌐 Điều Khiển Từ Xa</button>
             </div>
+            <div class="row" style="margin-bottom:6px">
+              <span class="pill ${STATE.local_bridge?.macos_permissions?.accessibility?'ok':'warn'}">${STATE.local_bridge?.macos_permissions?.accessibility?'✅':'⚠️'} Accessibility</span>
+              <span class="pill ${STATE.local_bridge?.macos_permissions?.screen_recording?'ok':'warn'}">${STATE.local_bridge?.macos_permissions?.screen_recording?'✅':'⚠️'} Screen Recording</span>
+              ${STATE.urls?.tailscale_app ? `<span class="pill info">🌐 Tailscale: ${esc(STATE.urls.tailscale_ip)}</span>` : ""}
+            </div>
+            ${STATE.local_bridge?.banner_text && STATE.local_bridge?.banner_level !== "ok" ? `<div class="msg warn" style="margin:6px 0">${esc(STATE.local_bridge.banner_text)}</div>` : ""}
             ${!STATE.local_bridge?.macos_permissions?.ready ? `
               <div class="row">
                 <button class="btn warn sm" onclick="openMacPermUI('accessibility')">🔓 Bật Accessibility</button>
