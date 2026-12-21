@@ -574,9 +574,31 @@ class MacMirroringDriver:
         return True, f"Sent keycode({keycode}, flags={flags})"
 
     def _send_cmd_key(self, keycode: int, *, hold_ms: int = 40) -> tuple[bool, str]:
+        """Send real physical Command(55) down -> key -> Command(55) up (required by iPhone Mirroring)."""
+        win = self.find_window(use_cache=True)
+        if not win:
+            return False, "iPhone Mirroring window not found"
+        self._activate_window(win["pid"])
         import Quartz  # type: ignore
 
-        return self._send_key(keycode, flags=int(Quartz.kCGEventFlagMaskCommand), hold_ms=hold_ms)
+        cmd_mask = int(Quartz.kCGEventFlagMaskCommand)
+        cmd_dn = Quartz.CGEventCreateKeyboardEvent(None, 55, True)
+        Quartz.CGEventSetFlags(cmd_dn, cmd_mask)
+        k_dn = Quartz.CGEventCreateKeyboardEvent(None, int(keycode), True)
+        Quartz.CGEventSetFlags(k_dn, cmd_mask)
+        k_up = Quartz.CGEventCreateKeyboardEvent(None, int(keycode), False)
+        Quartz.CGEventSetFlags(k_up, cmd_mask)
+        cmd_up = Quartz.CGEventCreateKeyboardEvent(None, 55, False)
+        Quartz.CGEventSetFlags(cmd_up, 0)
+
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, cmd_dn)
+        time.sleep(0.03)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, k_dn)
+        time.sleep(max(0.015, float(hold_ms) / 1000.0))
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, k_up)
+        time.sleep(0.03)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, cmd_up)
+        return True, f"Sent Cmd+keycode({keycode})"
 
     def home(self) -> tuple[bool, str]:
         # macOS iPhone Mirroring shortcut: Cmd+1 = Home Screen
@@ -588,32 +610,80 @@ class MacMirroringDriver:
     def spotlight(self) -> tuple[bool, str]:
         return self._send_cmd_key(20)  # kVK_ANSI_3 = 20
 
+    _ANSI_KEYMAP: dict[str, tuple[int, bool]] = {
+        "a": (0, False), "s": (1, False), "d": (2, False), "f": (3, False), "h": (4, False),
+        "g": (5, False), "z": (6, False), "x": (7, False), "c": (8, False), "v": (9, False),
+        "b": (11, False), "q": (12, False), "w": (13, False), "e": (14, False), "r": (15, False),
+        "y": (16, False), "t": (17, False), "1": (18, False), "2": (19, False), "3": (20, False),
+        "4": (21, False), "6": (22, False), "5": (23, False), "=": (24, False), "9": (25, False),
+        "7": (26, False), "-": (27, False), "8": (28, False), "0": (29, False), "]": (30, False),
+        "o": (31, False), "u": (32, False), "[": (33, False), "i": (34, False), "p": (35, False),
+        "l": (37, False), "j": (38, False), "'": (39, False), "k": (40, False), ";": (41, False),
+        "\\": (42, False), ",": (43, False), "/": (44, False), "n": (45, False), "m": (46, False),
+        ".": (47, False), " ": (49, False), "`": (50, False),
+        "!": (18, True), "@": (19, True), "#": (20, True), "$": (21, True), "%": (23, True),
+        "^": (22, True), "&": (26, True), "*": (28, True), "(": (25, True), ")": (29, True),
+        "_": (27, True), "+": (24, True), "{": (33, True), "}": (30, True), "|": (42, True),
+        ":": (41, True), '"': (39, True), "<": (43, True), ">": (47, True), "?": (44, True),
+        "~": (50, True),
+    }
+
     def type_text(self, text: str, *, delay_ms: int = 18, press_enter: bool = False) -> tuple[bool, str]:
-        """Send direct keyboard characters via CGEventKeyboardSetUnicodeString (works in Spotlight & URL bars)."""
+        """Send real macOS hardware virtual keycodes (works 100% in iPhone Mirroring Spotlight & text fields)."""
         win = self.find_window(use_cache=True)
         if not win:
             return False, "iPhone Mirroring window not found"
         self._activate_window(win["pid"])
         import Quartz  # type: ignore
 
+        shift_mask = int(Quartz.kCGEventFlagMaskShift)
         txt = str(text or "")
-        per_char = max(0.008, float(delay_ms) / 1000.0)
+        per_char = max(0.010, float(delay_ms) / 1000.0)
         for ch in txt:
             if ch == "\n":
-                self._send_key(36, flags=0, hold_ms=30)
+                self._send_key(36, flags=0, hold_ms=28)
             else:
-                ev_down = Quartz.CGEventCreateKeyboardEvent(None, 0, True)
-                ev_up = Quartz.CGEventCreateKeyboardEvent(None, 0, False)
-                Quartz.CGEventKeyboardSetUnicodeString(ev_down, len(ch), ch)
-                Quartz.CGEventKeyboardSetUnicodeString(ev_up, len(ch), ch)
-                Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev_down)
-                time.sleep(0.012)
-                Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev_up)
-            time.sleep(per_char * (random.uniform(0.75, 1.35) if self.humanize else 1.0))
+                low = ch.lower()
+                mapped = self._ANSI_KEYMAP.get(ch)
+                if mapped is None and low in self._ANSI_KEYMAP:
+                    mapped = (self._ANSI_KEYMAP[low][0], ch.isupper())
+                if mapped is not None:
+                    kc, need_shift = mapped
+                    if need_shift:
+                        sh_dn = Quartz.CGEventCreateKeyboardEvent(None, 56, True)
+                        Quartz.CGEventSetFlags(sh_dn, shift_mask)
+                        k_dn = Quartz.CGEventCreateKeyboardEvent(None, kc, True)
+                        Quartz.CGEventSetFlags(k_dn, shift_mask)
+                        k_up = Quartz.CGEventCreateKeyboardEvent(None, kc, False)
+                        Quartz.CGEventSetFlags(k_up, shift_mask)
+                        sh_up = Quartz.CGEventCreateKeyboardEvent(None, 56, False)
+                        Quartz.CGEventSetFlags(sh_up, 0)
+                        Quartz.CGEventPost(Quartz.kCGHIDEventTap, sh_dn)
+                        time.sleep(0.012)
+                        Quartz.CGEventPost(Quartz.kCGHIDEventTap, k_dn)
+                        time.sleep(0.016)
+                        Quartz.CGEventPost(Quartz.kCGHIDEventTap, k_up)
+                        time.sleep(0.012)
+                        Quartz.CGEventPost(Quartz.kCGHIDEventTap, sh_up)
+                    else:
+                        k_dn = Quartz.CGEventCreateKeyboardEvent(None, kc, True)
+                        k_up = Quartz.CGEventCreateKeyboardEvent(None, kc, False)
+                        Quartz.CGEventPost(Quartz.kCGHIDEventTap, k_dn)
+                        time.sleep(0.016)
+                        Quartz.CGEventPost(Quartz.kCGHIDEventTap, k_up)
+                else:
+                    ev_down = Quartz.CGEventCreateKeyboardEvent(None, 0, True)
+                    ev_up = Quartz.CGEventCreateKeyboardEvent(None, 0, False)
+                    Quartz.CGEventKeyboardSetUnicodeString(ev_down, len(ch), ch)
+                    Quartz.CGEventKeyboardSetUnicodeString(ev_up, len(ch), ch)
+                    Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev_down)
+                    time.sleep(0.014)
+                    Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev_up)
+            time.sleep(per_char * (random.uniform(0.8, 1.25) if self.humanize else 1.0))
         if press_enter:
             time.sleep(0.08)
             self._send_key(36, flags=0, hold_ms=40)
-        return True, f"Typed {len(txt)} chars via native macOS keyboard"
+        return True, f"Typed {len(txt)} chars via hardware macOS keycodes"
 
     def open_app(self, app_name: str) -> tuple[bool, str]:
         """Launch any iOS app deterministically via Cmd+3 Spotlight + native keyboard typing + Enter."""
@@ -636,17 +706,39 @@ class MacMirroringDriver:
         self._send_key(36, flags=0, hold_ms=40)  # Enter -> launches Top Hit
         return True, f"Opened '{name}' via Spotlight ({msg_t})"
 
+    def set_clipboard_native(self, text: str) -> bool:
+        """Set macOS Aqua generalPasteboard via AppKit (broadcasts to Universal Clipboard) + UTF-8 pbcopy."""
+        if sys.platform != "darwin":
+            return False
+        ok = False
+        try:
+            import AppKit  # type: ignore
+
+            pb = AppKit.NSPasteboard.generalPasteboard()
+            pb.clearContents()
+            ok = bool(pb.setString_forType_(str(text or ""), AppKit.NSPasteboardTypeString))
+        except Exception:
+            ok = False
+        if not ok:
+            try:
+                import os as _os
+
+                env = dict(_os.environ, LANG="en_US.UTF-8", LC_ALL="en_US.UTF-8")
+                subprocess.run(["pbcopy"], input=str(text or "").encode("utf-8"), env=env, check=True, timeout=3.0)
+                ok = True
+            except Exception:
+                ok = False
+        return ok
+
     def paste_text(self, text: str, *, press_enter: bool = False) -> tuple[bool, str]:
-        """Set macOS clipboard (Universal Clipboard syncs natively to iPhone Mirroring) & press Cmd+V."""
+        """Set macOS Aqua clipboard (Universal Clipboard sync) & press physical Cmd(55)+V."""
         if sys.platform != "darwin":
             return False, "macOS only"
-        try:
-            subprocess.run(["pbcopy"], input=text.encode("utf-8"), check=True, timeout=3.0)
-            time.sleep(0.08)
-            ok, msg = self._send_cmd_key(9)  # kVK_ANSI_V = 9
-            if ok and press_enter:
-                time.sleep(0.08)
-                self._send_key(36)  # kVK_Return = 36
-            return ok, f"Pasted {len(text)} chars via macOS clipboard ({msg})"
-        except Exception as exc:
-            return False, f"Clipboard paste error: {exc}"
+        if not self.set_clipboard_native(text):
+            return False, "Failed to write macOS pasteboard"
+        time.sleep(0.35)
+        ok, msg = self._send_cmd_key(9)  # kVK_ANSI_V = 9
+        if ok and press_enter:
+            time.sleep(0.10)
+            self._send_key(36, flags=0, hold_ms=40)
+        return ok, f"Pasted {len(text)} chars via Aqua clipboard ({msg})"

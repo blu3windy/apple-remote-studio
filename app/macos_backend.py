@@ -583,10 +583,7 @@ class MacRemoteEngine:
             except Exception:
                 pass
         if sys.platform == "darwin":
-            try:
-                subprocess.run(["pbcopy"], input=self._clipboard_text.encode("utf-8"), check=True, timeout=3.0)
-            except Exception:
-                pass
+            self._mirror.set_clipboard_native(self._clipboard_text)
         return {"ok": True, "length": len(self._clipboard_text), "text": self._clipboard_text}
 
     def ai_clipboard_get(self) -> dict[str, Any]:
@@ -638,17 +635,18 @@ class MacRemoteEngine:
         if not ocr.get("ok"):
             return {"ok": False, "reconnected": False, "error": ocr.get("error", "OCR failed")}
         joined = " ".join(str(ln.get("text") or "").lower() for ln in (ocr.get("lines") or []))
-        pause_markers = ("hết thời gian", "kết nối đã tạm dừng", "timed out", "connection paused", "không thể kết nối")
-        if not any(m in joined for m in pause_markers):
-            if "đang được sử dụng" in joined or "in use" in joined:
-                return {"ok": False, "reconnected": False, "state": "iphone_in_use", "error": "iPhone đang sáng màn hình — hãy khóa màn hình iPhone để Mirroring tự nối."}
-            return {"ok": True, "reconnected": False, "state": "awake"}
+        pause_markers = ("hết thời gian", "kết nối đã tạm dừng", "timed out", "connection paused", "không thể kết nối", "đã kết thúc do việc")
+        # Always tap visible Reconnect/Resume button first when present (even after iPhone was previously unlocked)
         for btn in ("Kết nối", "Tiếp tục", "Reconnect", "Resume", "Try Again", "Thử lại"):
             hit = self._pick_match(ocr, btn, exact=True)
-            if hit:
+            if hit and any(m in joined for m in pause_markers):
                 ok_t, msg_t = self.ai_tap_sync(float(hit["cx"]), float(hit["cy"]))
                 return {"ok": ok_t, "reconnected": ok_t, "action": f"tapped:{btn}", "message": msg_t}
-        return {"ok": False, "reconnected": False, "state": "paused_no_button", "error": "Phát hiện màn hình tạm dừng nhưng không thấy nút Kết nối/Tiếp tục"}
+        if "đang được sử dụng" in joined or "in use" in joined:
+            return {"ok": False, "reconnected": False, "state": "iphone_in_use", "error": "iPhone đang sáng màn hình — hãy khóa màn hình iPhone để Mirroring tự nối."}
+        if any(m in joined for m in pause_markers):
+            return {"ok": False, "reconnected": False, "state": "paused_no_button", "error": "Phát hiện màn hình tạm dừng nhưng không thấy nút Kết nối/Tiếp tục"}
+        return {"ok": True, "reconnected": False, "state": "awake"}
 
     def ai_hid_hotkey_sync(
         self,
