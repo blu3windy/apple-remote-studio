@@ -208,7 +208,15 @@ def request_macos_permission(kind: str = "accessibility") -> bool:
         import ApplicationServices  # type: ignore
 
         opts = {ApplicationServices.kAXTrustedCheckOptionPrompt: True}
-        return bool(ApplicationServices.AXIsProcessTrustedWithOptions(opts))
+        ok_ax = bool(ApplicationServices.AXIsProcessTrustedWithOptions(opts))
+        try:
+            import Quartz  # type: ignore
+
+            if hasattr(Quartz, "CGRequestPostEventAccess"):
+                Quartz.CGRequestPostEventAccess()
+        except Exception:
+            pass
+        return ok_ax
     except Exception:
         return False
 

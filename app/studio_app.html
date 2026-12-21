@@ -62,7 +62,7 @@ a{color:var(--accent);text-decoration:none}
 .prep-strip{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:0 0 12px}
 @media(max-width:680px){.prep-strip{grid-template-columns:1fr}}
 .prep-step{background:var(--card2);border:1px solid #1e2c45;border-radius:11px;padding:9px 11px;font-size:12px;color:#cbd5e1}
-.prep-step b{color:var(--accent);display:block;font-size:11px;margin-bottom:2px}
+.prep-step b:first-child{color:var(--accent);display:block;font-size:11px;margin-bottom:2px}
 
 /* Horizontal Pack Switcher */
 .hscroll{display:flex;gap:7px;overflow-x:auto;padding-bottom:6px;margin-bottom:8px;scrollbar-width:none}
@@ -854,7 +854,12 @@ async function setMacModeUI(mode) {
 
 async function openMacPermUI(kind) {
   await api("/hub/api/macos/mode", { method: "POST", body: JSON.stringify({ open_permission: kind }) });
-  toast("⚙️ Đã mở mục Quyền trong System Settings macOS!");
+  toast("⚙️ Đã mở System Settings macOS — bật công tắc cho Apple Remote (hoặc python3) rồi bấm Kiểm Tra Lại!", 4500);
+}
+async function testMacHomeUI() {
+  toast("📱 Đang gửi lệnh Home sang iPhone Mirroring...");
+  const r = await api("/home", { method: "POST", body: JSON.stringify({}) });
+  toast(r.data?.ok ? "✅ Đã bấm Home trên iPhone thành công!" : ("⚠️ " + (r.data?.message || r.data?.error || "Chưa bấm được — kiểm tra quyền Accessibility!")), 3500);
 }
 
 async function switchLocalSavedDevice(idx) {
@@ -908,9 +913,41 @@ function renderPcSetup(root) {
       </div>
     </div>` : "";
 
+  const macCardHtml = STATE.local_bridge?.platform === "darwin" ? `
+      <div class="box hero">
+        <h2>
+          <span>🍎 Điều Khiển iPhone Trên macOS (0đ · Không Cần Cáp / Bluetooth)</span>
+          <span class="pill ${STATE.local_bridge?.macos_permissions?.ready?'ok':'warn'}">${STATE.local_bridge?.macos_permissions?.ready?'✅ Đủ quyền — Sẵn sàng':'⚠️ Thiếu 1 quyền Mac'}</span>
+        </h2>
+        <div class="row" style="margin-bottom:10px">
+          <span class="pill ${STATE.local_bridge?.airplay_window?'ok':'warn'}">${STATE.local_bridge?.airplay_window?'✅ Màn hình iPhone Mirroring: ĐANG CHIẾU (' + esc(STATE.local_bridge.video_size || 'live') + ')':'⚠️ Chưa mở iPhone Mirroring'}</span>
+          <span class="pill ${STATE.local_bridge?.macos_permissions?.screen_recording?'ok':'err'}">${STATE.local_bridge?.macos_permissions?.screen_recording?'✅':'❌'} Screen Recording</span>
+          <span class="pill ${STATE.local_bridge?.macos_permissions?.accessibility?'ok':'err'}">${STATE.local_bridge?.macos_permissions?.accessibility?'✅':'❌'} Accessibility (Trợ năng)</span>
+          ${STATE.urls?.tailscale_app ? `<span class="pill info">🌐 Tailscale: ${esc(STATE.urls.tailscale_ip)}</span>` : ""}
+        </div>
+        ${!STATE.local_bridge?.macos_permissions?.ready ? `
+          <div class="msg warn" style="margin-bottom:10px">
+            <b>👉 Chỉ cần bật nốt quyền bị dấu ❌ bên trên là dùng ngay (không cần chạy Cài Máy 7 bước ở dưới):</b><br>
+            Bấm nút vàng bên dưới → trong <b>System Settings → Privacy &amp; Security</b> bật công tắc cho <b>Apple Remote</b> (nếu có dòng <b>python3</b> thì bật luôn) → bấm <b>🔄 Kiểm Tra Lại</b>.
+          </div>
+          <div class="row" style="margin-bottom:10px">
+            ${!STATE.local_bridge?.macos_permissions?.accessibility ? `<button class="btn warn" onclick="openMacPermUI('accessibility')">🔓 Mở &amp; Bật Accessibility (Trợ năng)</button>` : ""}
+            ${!STATE.local_bridge?.macos_permissions?.screen_recording ? `<button class="btn warn" onclick="openMacPermUI('screen_recording')">🎥 Mở &amp; Bật Screen Recording</button>` : ""}
+            <button class="btn primary" onclick="loadAll(true)">🔄 Kiểm Tra Lại Quyền</button>
+          </div>` : `
+          <div class="msg ok" style="margin-bottom:10px">✅ Mac đã đủ quyền 100% — sang thẳng tab <b>📦 Đăng Bài</b> hoặc bấm thử nút Test bên dưới!</div>`}
+        <div class="row">
+          <button class="btn ${STATE.local_bridge?.macos_control_mode==='mirroring'?'primary':'sm'} sm" onclick="setMacModeUI('mirroring')">📱 iPhone Mirroring (0đ)</button>
+          <button class="btn ${STATE.local_bridge?.macos_control_mode==='esp32_hid'?'primary':'sm'} sm" onclick="setMacModeUI('esp32_hid')">🔌 USB ESP32-S3 (Nhiều máy)</button>
+          <button class="btn ${STATE.local_bridge?.macos_control_mode==='remote_client'?'primary':'sm'} sm" onclick="setMacModeUI('remote_client')">🌐 Điều Khiển Từ Xa</button>
+          <button class="btn ok sm" onclick="testMacHomeUI()">🧪 Test Bấm Home iPhone</button>
+        </div>
+      </div>` : "";
+
   root.innerHTML = `
     <div style="max-width:860px;margin:0 auto">
-      <div class="box hero">
+      ${macCardHtml}
+      <div class="box ${STATE.local_bridge?.platform === 'darwin' ? '' : 'hero'}">
         <h2>
           <span>🚀 Cài Tự Động iPhone / iPad Mới</span>
           <span class="pill ${running?'info':'ok'}">${running?'⏳ ĐANG CHẠY TỰ ĐỘNG':'1 Chạm · Không Cần Code'}</span>
@@ -963,29 +1000,6 @@ function renderPcSetup(root) {
             <button class="btn sm" onclick="refreshFleet()">🔄 Quét Lại</button>
           </div>
         </h2>
-        ${STATE.local_bridge?.platform === "darwin" ? `
-          <div style="background:var(--card2);border:1px solid #1d293f;border-radius:11px;padding:10px;margin-bottom:10px">
-            <div class="between" style="margin-bottom:8px">
-              <strong style="font-size:12.5px">🍎 Chế Độ Điều Khiển macOS (Trust Cao · Không Dùng WDA)</strong>
-              <span class="pill ${STATE.local_bridge?.macos_permissions?.ready?'ok':'warn'}">${STATE.local_bridge?.macos_permissions?.ready?'✅ Đủ quyền Mac':'⚠️ Cần cấp quyền Mac'}</span>
-            </div>
-            <div class="row" style="margin-bottom:8px">
-              <button class="btn ${STATE.local_bridge?.macos_control_mode==='mirroring'?'primary':'sm'} sm" onclick="setMacModeUI('mirroring')">📱 iPhone Mirroring (0đ)</button>
-              <button class="btn ${STATE.local_bridge?.macos_control_mode==='esp32_hid'?'primary':'sm'} sm" onclick="setMacModeUI('esp32_hid')">🔌 USB ESP32-S3 (Nhiều máy)</button>
-              <button class="btn ${STATE.local_bridge?.macos_control_mode==='remote_client'?'primary':'sm'} sm" onclick="setMacModeUI('remote_client')">🌐 Điều Khiển Từ Xa</button>
-            </div>
-            <div class="row" style="margin-bottom:6px">
-              <span class="pill ${STATE.local_bridge?.macos_permissions?.accessibility?'ok':'warn'}">${STATE.local_bridge?.macos_permissions?.accessibility?'✅':'⚠️'} Accessibility</span>
-              <span class="pill ${STATE.local_bridge?.macos_permissions?.screen_recording?'ok':'warn'}">${STATE.local_bridge?.macos_permissions?.screen_recording?'✅':'⚠️'} Screen Recording</span>
-              ${STATE.urls?.tailscale_app ? `<span class="pill info">🌐 Tailscale: ${esc(STATE.urls.tailscale_ip)}</span>` : ""}
-            </div>
-            ${STATE.local_bridge?.banner_text && STATE.local_bridge?.banner_level !== "ok" ? `<div class="msg warn" style="margin:6px 0">${esc(STATE.local_bridge.banner_text)}</div>` : ""}
-            ${!STATE.local_bridge?.macos_permissions?.ready ? `
-              <div class="row">
-                <button class="btn warn sm" onclick="openMacPermUI('accessibility')">🔓 Bật Accessibility</button>
-                <button class="btn warn sm" onclick="openMacPermUI('screen_recording')">🎥 Bật Screen Recording</button>
-              </div>` : ""}
-          </div>` : ""}
         ${(STATE.local_bridge?.saved_devices || []).length > 1 ? `
           <div class="row" style="margin-bottom:10px">
             <span style="font-size:11.5px;color:var(--muted);font-weight:700">Đổi nhanh máy trên PC này:</span>

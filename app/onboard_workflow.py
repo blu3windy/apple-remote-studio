@@ -383,7 +383,7 @@ def _tap_text(base_url: str, query: str, *, exact: bool = False, settle: bool = 
         base_url,
         "POST",
         "/tap_text",
-        {"query": query, "exact": exact, "settle": settle, "fresh": True},
+        {"text": query, "exact": exact, "settle": settle, "fresh": True},
         timeout=18.0,
     )
     if wait > 0:
@@ -396,7 +396,7 @@ def _scroll_to_text(base_url: str, query: str, *, direction: str = "down", max_s
         base_url,
         "POST",
         "/scroll_to_text",
-        {"query": query, "direction": direction, "max_swipes": max_swipes},
+        {"text": query, "direction": direction, "max_swipes": max_swipes},
         timeout=25.0,
     )
     return res
@@ -407,7 +407,7 @@ def _tap_toggle(base_url: str, query: str, *, state: str = "on") -> dict[str, An
         base_url,
         "POST",
         "/tap_toggle",
-        {"query": query, "state": state},
+        {"label": query, "state": state},
         timeout=18.0,
     )
     return res

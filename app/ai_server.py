@@ -883,7 +883,7 @@ class LocalAiServer:
 
                 if parsed.path == "/tap_text":
                     res = engine.ai_tap_text_sync(
-                        str(body.get("text", "")),
+                        str(body.get("text") or body.get("query") or ""),
                         index=int(body.get("index", 0)),
                         exact=bool(body.get("exact", False)),
                         case_sensitive=bool(body.get("case_sensitive", False)),
@@ -900,7 +900,7 @@ class LocalAiServer:
 
                 if parsed.path == "/tap_toggle":
                     res = engine.ai_tap_toggle_sync(
-                        str(body.get("label", body.get("text", ""))),
+                        str(body.get("label") or body.get("text") or body.get("query") or ""),
                         target_state=body.get("target_state", body.get("state")),
                         toggle_x=float(body["toggle_x"]) if body.get("toggle_x") is not None else None,
                         timeout=float(body.get("timeout", 5.0)),
@@ -926,7 +926,7 @@ class LocalAiServer:
 
                 if parsed.path == "/scroll_to_text":
                     res = engine.ai_scroll_to_text_sync(
-                        str(body.get("text", "")),
+                        str(body.get("text") or body.get("query") or ""),
                         direction=str(body.get("direction", "down")),
                         max_swipes=int(body.get("max_swipes", 8)),
                         swipe_distance=float(body.get("swipe_distance", 0.28)),
