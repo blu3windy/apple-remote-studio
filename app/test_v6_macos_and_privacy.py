@@ -185,8 +185,32 @@ class TestUpdaterAndMacEngineHttp(unittest.TestCase):
                 eng._mirror.scroll = lambda d, **kw: (True, f"scrolled {d}")  # type: ignore[method-assign]
                 eng._mirror.home = lambda: (True, "home")  # type: ignore[method-assign]
                 eng._mirror.paste_text = lambda t, **kw: (True, f"pasted {len(t)}")  # type: ignore[method-assign]
+                eng._mirror.type_text = lambda t, **kw: (True, f"typed {len(t)}")  # type: ignore[method-assign]
+                eng._mirror.open_app = lambda n: (True, f"opened {n}")  # type: ignore[method-assign]
+                eng._mirror.find_window = lambda **kw: {"window_id": 1, "pid": 1, "bounds": {"x": 0, "y": 0, "w": 330, "h": 705}, "content": {"x": 0, "y": 28, "w": 330, "h": 677}, "setup_dialog": False}  # type: ignore[method-assign]
                 eng._mirror._send_cmd_key = lambda kc, **kw: (True, f"cmd+{kc}")  # type: ignore[method-assign]
                 eng._mirror._send_key = lambda kc, **kw: (True, f"key+{kc}")  # type: ignore[method-assign]
+
+                c_ht_ascii, r_ht_ascii = ig_workflow._http_json(base, "POST", "/hid_type", {"text": "Facebook", "press_enter": True})
+                self.assertEqual(c_ht_ascii, 200)
+                self.assertEqual(r_ht_ascii.get("method"), "macos_keys")
+
+                c_ht_vi, r_ht_vi = ig_workflow._http_json(base, "POST", "/hid_type", {"text": "Tiếng Việt 🚀"})
+                self.assertEqual(c_ht_vi, 200)
+                self.assertEqual(r_ht_vi.get("method"), "macos_clipboard")
+
+                c_oa, r_oa = ig_workflow._http_json(base, "POST", "/open_app", {"name": "Facebook", "wait_sec": 0.4, "observe": True})
+                self.assertEqual(c_oa, 200, f"open_app failed: {r_oa}")
+                self.assertTrue(r_oa["ok"])
+                self.assertIn("ocr", r_oa)
+
+                c_aw, r_aw = ig_workflow._http_json(base, "POST", "/guard/ensure_awake", {})
+                self.assertEqual(c_aw, 200, f"ensure_awake failed: {r_aw}")
+                self.assertTrue(r_aw["ok"])
+
+                c_obs, r_obs = ig_workflow._http_json(base, "POST", "/tap", {"x": 0.5, "y": 0.5, "observe": True, "stable_ms": 100})
+                self.assertEqual(c_obs, 200, f"tap+observe failed: {r_obs}")
+                self.assertIn("ocr", r_obs)
 
                 c_st2, r_st2 = ig_workflow._http_json(base, "POST", "/safe_tap", {"x": 0.50, "y": 0.50, "check_modal": True, "fresh_ocr": True})
                 self.assertEqual(c_st2, 200, f"safe_tap failed: {r_st2}")

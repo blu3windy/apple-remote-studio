@@ -336,6 +336,8 @@ class MacRemoteEngine:
             "stream_healthy": bool(st.stream_healthy),
             "stream_state": st.stream_state,
             "video_size": st.video_size,
+            "capture_size": f"{self._last_frame.width}x{self._last_frame.height}" if self._last_frame else st.video_size,
+            "capture_method": getattr(self._mirror, "_last_capture_method", ""),
             "ipad_model": st.ipad_model,
             "v4_guards": True,
             "v5_studio": True,
@@ -597,11 +599,56 @@ class MacRemoteEngine:
                 pass
         return {"ok": True, "text": self._clipboard_text, "length": len(self._clipboard_text)}
 
-    def ai_hid_type_sync(self, text: str, delay_ms: int = 25, press_enter: bool = False) -> dict[str, Any]:
+    def ai_hid_type_sync(
+        self,
+        text: str,
+        delay_ms: int = 18,
+        press_enter: bool = False,
+        method: str = "auto",
+    ) -> dict[str, Any]:
+        txt = str(text or "")
         if self.config.macos_control_mode == "mirroring":
-            ok, msg = self._mirror.paste_text(str(text or ""), press_enter=bool(press_enter))
-            return {"ok": ok, "message": msg, "method": "macos_clipboard", "length": len(str(text or ""))}
-        return {"ok": False, "error": "Direct keyboard paste requires iPhone Mirroring or ESP32 Keyboard report"}
+            m = (method or "auto").strip().lower()
+            is_short_ascii = (len(txt) <= 45) and ("\n" not in txt) and all(32 <= ord(c) <= 126 for c in txt)
+            if m == "keys" or (m == "auto" and is_short_ascii and txt):
+                ok, msg = self._mirror.type_text(txt, delay_ms=delay_ms, press_enter=bool(press_enter))
+                return {"ok": ok, "message": msg, "method": "macos_keys", "length": len(txt)}
+            ok, msg = self._mirror.paste_text(txt, press_enter=bool(press_enter))
+            return {"ok": ok, "message": msg, "method": "macos_clipboard", "length": len(txt)}
+        return {"ok": False, "error": "Direct keyboard input requires iPhone Mirroring or ESP32 Keyboard report"}
+
+    def ai_open_app_sync(self, name: str, *, wait_sec: float = 2.0) -> dict[str, Any]:
+        if self.config.macos_control_mode != "mirroring":
+            return {"ok": False, "error": "Direct open_app is supported in macOS iPhone Mirroring mode"}
+        ok, msg = self._mirror.open_app(name)
+        if not ok:
+            return {"ok": False, "error": msg}
+        settled = self.ai_wait_settled_sync(timeout=max(0.8, float(wait_sec)), stable_ms=300, poll_ms=100)
+        return {"ok": True, "message": msg, "settled": settled}
+
+    def ai_ensure_awake_sync(self) -> dict[str, Any]:
+        """Auto-detect & click Reconnect/Resume if iPhone Mirroring timed out or paused."""
+        if self.config.macos_control_mode != "mirroring":
+            return {"ok": True, "reconnected": False, "state": self.config.macos_control_mode}
+        win = self._mirror.find_window(use_cache=False)
+        if not win:
+            ok, msg = self._mirror.launch_app()
+            return {"ok": ok, "reconnected": ok, "action": "launched_app", "message": msg}
+        ocr = self.ai_ocr_sync(fresh=True)
+        if not ocr.get("ok"):
+            return {"ok": False, "reconnected": False, "error": ocr.get("error", "OCR failed")}
+        joined = " ".join(str(ln.get("text") or "").lower() for ln in (ocr.get("lines") or []))
+        pause_markers = ("hết thời gian", "kết nối đã tạm dừng", "timed out", "connection paused", "không thể kết nối")
+        if not any(m in joined for m in pause_markers):
+            if "đang được sử dụng" in joined or "in use" in joined:
+                return {"ok": False, "reconnected": False, "state": "iphone_in_use", "error": "iPhone đang sáng màn hình — hãy khóa màn hình iPhone để Mirroring tự nối."}
+            return {"ok": True, "reconnected": False, "state": "awake"}
+        for btn in ("Kết nối", "Tiếp tục", "Reconnect", "Resume", "Try Again", "Thử lại"):
+            hit = self._pick_match(ocr, btn, exact=True)
+            if hit:
+                ok_t, msg_t = self.ai_tap_sync(float(hit["cx"]), float(hit["cy"]))
+                return {"ok": ok_t, "reconnected": ok_t, "action": f"tapped:{btn}", "message": msg_t}
+        return {"ok": False, "reconnected": False, "state": "paused_no_button", "error": "Phát hiện màn hình tạm dừng nhưng không thấy nút Kết nối/Tiếp tục"}
 
     def ai_hid_hotkey_sync(
         self,
@@ -854,8 +901,51 @@ class MacRemoteEngine:
         poll_ms: int = 110,
         max_diff: float = 0.004,
     ) -> dict[str, Any]:
-        time.sleep(min(float(timeout), max(0.15, float(stable_ms) / 1000.0)))
-        return {"ok": True, "settled": True, "stable_ms": int(stable_ms), "poll_ms": int(poll_ms), "max_diff": float(max_diff)}
+        """Real pixel-diff anti-inertia settle loop (identical semantics to Windows RemoteEngine)."""
+        t0 = time.monotonic()
+        max_t = max(0.15, float(timeout))
+        need_stable = max(0.08, float(stable_ms) / 1000.0)
+        poll_s = max(0.05, float(poll_ms) / 1000.0)
+        thresh = max(0.0005, float(max_diff))
+
+        prev_img, _ = self.capture_ipad_screenshot()
+        if prev_img is None:
+            time.sleep(min(max_t, need_stable))
+            return {"ok": True, "settled": True, "samples": 0, "elapsed_ms": int((time.monotonic() - t0) * 1000), "fallback": True}
+
+        stable_since: float | None = None
+        last_diff = 1.0
+        samples = 1
+        while (time.monotonic() - t0) < max_t:
+            time.sleep(poll_s)
+            cur_img, _ = self.capture_ipad_screenshot()
+            if cur_img is None:
+                continue
+            samples += 1
+            last_diff = ocr_engine.compute_frame_diff(prev_img, cur_img)
+            prev_img = cur_img
+            now = time.monotonic()
+            if last_diff <= thresh:
+                if stable_since is None:
+                    stable_since = now - poll_s
+                if (now - stable_since) >= need_stable:
+                    return {
+                        "ok": True,
+                        "settled": True,
+                        "samples": samples,
+                        "last_diff": round(last_diff, 5),
+                        "elapsed_ms": int(round((now - t0) * 1000)),
+                    }
+            else:
+                stable_since = None
+
+        return {
+            "ok": True,
+            "settled": False,
+            "samples": samples,
+            "last_diff": round(last_diff, 5),
+            "elapsed_ms": int(round((time.monotonic() - t0) * 1000)),
+        }
 
     def ai_batch_sync(self, steps: list[dict[str, Any]] | None) -> dict[str, Any]:
         if not isinstance(steps, list):
@@ -1050,6 +1140,10 @@ class MacRemoteEngine:
 
     def restart_airplay_sync(self, **_kwargs: Any) -> tuple[bool, str]:
         if self.config.macos_control_mode == "mirroring":
+            if self._mirror.find_window(use_cache=False):
+                aw = self.ai_ensure_awake_sync()
+                if aw.get("reconnected"):
+                    return True, str(aw.get("message") or "Reconnected iPhone Mirroring")
             return self._mirror.launch_app()
         if self.config.macos_control_mode == "esp32_hid":
             return self._esp32.connect()

@@ -258,6 +258,17 @@ class LocalAiServer:
                 self.end_headers()
                 self.wfile.write(data)
 
+            def _attach_observe(self, payload: dict, body: dict) -> dict:
+                if body.get("observe") and payload.get("ok"):
+                    payload["settled"] = engine.ai_wait_settled_sync(
+                        timeout=float(body.get("settle_timeout", 2.0)),
+                        stable_ms=int(body.get("stable_ms", 280)),
+                        poll_ms=int(body.get("poll_ms", 90)),
+                        max_diff=float(body.get("max_diff", 0.005)),
+                    )
+                    payload["ocr"] = engine.ai_ocr_sync(fresh=True)
+                return payload
+
             def _is_loopback_client(self) -> bool:
                 host = str((self.client_address or ("",))[0])
                 return host in ("127.0.0.1", "::1", "localhost")
@@ -603,7 +614,7 @@ class LocalAiServer:
                         self._send_json(200 if res.get("ok") else 409, res)
                         return
                     ok, msg = engine.ai_tap_sync(x, y, hold_ms=hold_ms, count=count)
-                    self._send_json(200 if ok else 409, {"ok": ok, "message": msg})
+                    self._send_json(200 if ok else 409, self._attach_observe({"ok": ok, "message": msg}, body))
                     return
 
                 if parsed.path == "/safe_tap":
@@ -642,6 +653,23 @@ class LocalAiServer:
                     if res.get("ok"):
                         studio_hub.auto_record_event("account_ok", {"pack_id": body.get("pack_id")})
                     self._send_json(200 if res.get("ok") else 409, res)
+                    return
+
+                if parsed.path == "/guard/ensure_awake":
+                    if hasattr(engine, "ai_ensure_awake_sync"):
+                        res = engine.ai_ensure_awake_sync()
+                        self._send_json(200 if res.get("ok") else 409, res)
+                    else:
+                        self._send_json(200, {"ok": True, "reconnected": False, "state": "native"})
+                    return
+
+                if parsed.path == "/open_app":
+                    app_name = str(body.get("name") or body.get("app") or "").strip()
+                    if hasattr(engine, "ai_open_app_sync"):
+                        res = engine.ai_open_app_sync(app_name, wait_sec=float(body.get("wait_sec", 2.0)))
+                        self._send_json(200 if res.get("ok") else 409, self._attach_observe(res, body))
+                    else:
+                        self._send_json(400, {"ok": False, "error": "open_app is only supported on macOS iPhone Mirroring"})
                     return
 
                 if parsed.path == "/guard/check_music":
@@ -873,14 +901,14 @@ class LocalAiServer:
                     ms = int(body.get("ms", 300))
                     ok, msg = engine.ai_swipe_sync(x1, y1, x2, y2, ms=ms)
                     payload: dict = {"ok": ok, "message": msg}
-                    if ok and body.get("settle"):
+                    if ok and body.get("settle") and not body.get("observe"):
                         payload["settled"] = engine.ai_wait_settled_sync(
                             timeout=float(body.get("settle_timeout", 2.5)),
                             stable_ms=int(body.get("stable_ms", 420)),
                             poll_ms=int(body.get("poll_ms", 110)),
                             max_diff=float(body.get("max_diff", 0.004)),
                         )
-                    self._send_json(200 if ok else 409, payload)
+                    self._send_json(200 if ok else 409, self._attach_observe(payload, body))
                     return
 
                 if parsed.path == "/wait_settled":
@@ -899,12 +927,14 @@ class LocalAiServer:
                     return
 
                 if parsed.path == "/hid_type":
-                    res = engine.ai_hid_type_sync(
-                        str(body.get("text", "")),
-                        delay_ms=int(body.get("delay_ms", 25)),
-                        press_enter=bool(body.get("press_enter", body.get("enter", False))),
-                    )
-                    self._send_json(200 if res.get("ok") else 409, res)
+                    kw_ht = {
+                        "delay_ms": int(body.get("delay_ms", 25)),
+                        "press_enter": bool(body.get("press_enter", body.get("enter", False))),
+                    }
+                    if "method" in body and hasattr(engine, "_mirror"):
+                        kw_ht["method"] = str(body.get("method") or "auto")
+                    res = engine.ai_hid_type_sync(str(body.get("text", "")), **kw_ht)
+                    self._send_json(200 if res.get("ok") else 409, self._attach_observe(res, body))
                     return
 
                 if parsed.path == "/hid_hotkey":
@@ -930,7 +960,7 @@ class LocalAiServer:
                         hold_ms=int(body.get("hold_ms", 85)),
                         count=int(body.get("count", 1)),
                     )
-                    self._send_json(200 if res.get("ok") else 409, res)
+                    self._send_json(200 if res.get("ok") else 409, self._attach_observe(res, body))
                     return
 
                 if parsed.path == "/tap_toggle":
@@ -1001,7 +1031,7 @@ class LocalAiServer:
                     steps = int(body.get("steps", 6))
                     delay_ms = int(body.get("delay_ms", 35))
                     ok, msg = engine.ai_scroll_sync(x, y, wheel=wheel, steps=steps, delay_ms=delay_ms)
-                    self._send_json(200 if ok else 409, {"ok": ok, "message": msg})
+                    self._send_json(200 if ok else 409, self._attach_observe({"ok": ok, "message": msg}, body))
                     return
 
                 if parsed.path == "/button":
@@ -1017,7 +1047,7 @@ class LocalAiServer:
                 if parsed.path == "/home":
                     method = str(body.get("method", "auto"))
                     ok, msg = engine.ai_home_sync(method=method)
-                    self._send_json(200 if ok else 409, {"ok": ok, "message": msg})
+                    self._send_json(200 if ok else 409, self._attach_observe({"ok": ok, "message": msg}, body))
                     return
 
                 if parsed.path == "/wake":

@@ -468,8 +468,53 @@ def _type_onscreen(base_url: str, text: str, *, url_keyboard: bool = False, layo
             _tap(base_url, *k123[ch], wait=0.22)
 
 
-def _open_app_by_spotlight(base_url: str, app_name: str, *, layout: str = "iphone_notch_ios18") -> bool:
-    """Open any iOS app deterministically via Home -> Spotlight search (immune to icon page/position)."""
+def _tap_any_text(base_url: str, queries: tuple[str, ...] | list[str], *, exact: bool = False, settle: bool = True, wait: float = 0.4) -> dict[str, Any]:
+    """Bilingual EN+VI OCR tap helper: tries each label variant cleanly."""
+    last: dict[str, Any] = {"ok": False, "error": f"None of {queries} found"}
+    for q in queries:
+        res = _tap_text(base_url, q, exact=exact, settle=settle, wait=wait)
+        if res.get("ok"):
+            return res
+        last = res
+    return last
+
+
+def _scroll_to_any_text(base_url: str, queries: tuple[str, ...] | list[str], *, direction: str = "down", max_swipes: int = 4) -> dict[str, Any]:
+    """Bilingual EN+VI scroll-to-text helper (checks current OCR first before scrolling)."""
+    ocr = _ocr(base_url, fresh=True)
+    lines_low = [str(ln.get("text") or "").lower() for ln in (ocr.get("lines") or [])]
+    for q in queries:
+        if any(q.lower() in ln for ln in lines_low):
+            return {"ok": True, "found": True, "matched_label": q}
+    last: dict[str, Any] = {"ok": False, "found": False}
+    for q in queries:
+        res = _scroll_to_text(base_url, q, direction=direction, max_swipes=max_swipes)
+        if res.get("found"):
+            res["matched_label"] = q
+            return res
+        last = res
+    return last
+
+
+def _tap_back(base_url: str, *, wait: float = 0.55) -> dict[str, Any]:
+    """OCR-first iOS top-left Back button tap (EN+VI) with safe coordinate fallback."""
+    ocr = _ocr(base_url, fresh=True)
+    back_words = ("back", "general", "settings", "quay lại", "cài đặt", "trợ năng", "accessibility", "touch", "cảm ứng")
+    for ln in ocr.get("lines") or []:
+        cx = float(ln.get("cx") or 1.0)
+        cy = float(ln.get("cy") or 1.0)
+        txt = str(ln.get("text") or "").strip().lower()
+        if cx <= 0.42 and 0.04 <= cy <= 0.14 and any(w in txt for w in back_words):
+            return _tap(base_url, max(0.06, cx), cy, wait=wait)
+    return _tap(base_url, 0.10, 0.075, wait=wait)
+
+
+def _open_app_by_spotlight(base_url: str, app_name: str, *, layout: str = "iphone_notch_ios18", use_native_open: bool = False) -> bool:
+    """Open any iOS app deterministically (native Cmd+3+typing on macOS Mirroring, Spotlight+onscreen on Windows)."""
+    if use_native_open:
+        code, res = _http_json(base_url, "POST", "/open_app", {"name": app_name, "wait_sec": 2.2}, timeout=15.0)
+        if code == 200 and res.get("ok"):
+            return True
     _http_json(base_url, "POST", "/home", {"method": "auto"}, timeout=10.0)
     time.sleep(0.75)
     # Swipe down mid-screen to summon iOS Spotlight search
@@ -762,54 +807,63 @@ def run_device_onboard(
     # ------------------------------------------------------------------
     # STEP 3: ios_assistive_touch (Perform Touch Gestures, Onscreen KB, Button 2/3)
     # ------------------------------------------------------------------
+    is_mac_mirroring = bool(live_status.get("v6_macos") and str(live_status.get("macos_control_mode") or "mirroring") == "mirroring")
     if _is_cancelled():
         return _abort_cancelled()
     if "ios_assistive_touch" in skips:
         logger.end_step("ios_assistive_touch", "skipped", "Bỏ qua theo cấu hình")
+    elif is_mac_mirroring:
+        logger.end_step(
+            "ios_assistive_touch",
+            "skipped",
+            "macOS iPhone Mirroring dùng phím tắt Cmd+1/2/3 native — không cần bật AssistiveTouch hay gán Button 2/3.",
+        )
     elif dry_run:
         logger.end_step("ios_assistive_touch", "pass", "[DRY-RUN] Sẽ bật Perform Touch Gestures, Show Onscreen Keyboard & gán Button 2=Home / Button 3=Control Center")
     else:
         logger.start_step("ios_assistive_touch")
         notes: list[str] = []
         try:
-            _open_app_by_spotlight(base_url, "Settings", layout=kb_layout)
-            r_acc = _scroll_to_text(base_url, "Accessibility", direction="down", max_swipes=3)
+            _open_app_by_spotlight(base_url, "Settings", layout=kb_layout, use_native_open=is_mac_mirroring)
+            r_acc = _scroll_to_any_text(base_url, ("Accessibility", "Trợ năng"), direction="down", max_swipes=3)
             if r_acc.get("found"):
-                _tap_text(base_url, "Accessibility", exact=True)
-                r_touch = _scroll_to_text(base_url, "Touch", direction="down", max_swipes=3)
+                _tap_any_text(base_url, ("Accessibility", "Trợ năng"), exact=True)
+                r_touch = _scroll_to_any_text(base_url, ("Touch", "Cảm ứng"), direction="down", max_swipes=3)
                 if r_touch.get("found"):
-                    _tap_text(base_url, "Touch", exact=True)
-                    _tap_text(base_url, "AssistiveTouch", exact=True)
-                    _scroll_to_text(base_url, "Perform Touch Gestures", direction="down", max_swipes=3)
+                    _tap_any_text(base_url, ("Touch", "Cảm ứng"), exact=True)
+                    _tap_any_text(base_url, ("AssistiveTouch",), exact=True)
+                    _scroll_to_any_text(base_url, ("Perform Touch Gestures", "Thực hiện cử chỉ chạm"), direction="down", max_swipes=3)
                     r_ptg = _tap_toggle(base_url, "Perform Touch Gestures", state="on")
+                    if not r_ptg.get("ok"):
+                        r_ptg = _tap_toggle(base_url, "Thực hiện cử chỉ chạm", state="on")
                     notes.append(f"PerformTouchGestures={r_ptg.get('after', 'on')}")
                     r_okb = _tap_toggle(base_url, "Show Onscreen Keyboard", state="on")
                     notes.append(f"OnscreenKB={r_okb.get('after', 'on')}")
 
                     # Bind Button 2 = Home & Button 3 = Control Center on PC pointer device
-                    r_dev = _tap_text(base_url, "Devices", exact=True)
+                    r_dev = _tap_any_text(base_url, ("Devices", "Thiết bị"), exact=True)
                     if r_dev.get("ok"):
                         r_pc = _tap_text(base_url, host_pc_name, exact=False)
                         if r_pc.get("ok"):
                             ocr_dev = _ocr(base_url, fresh=True)
                             joined = " ".join(str(ln.get("text", "")).lower() for ln in (ocr_dev.get("lines") or []))
                             if "button 2" not in joined or "home" not in joined:
-                                _tap_text(base_url, "Customize Additional Buttons", exact=False)
+                                _tap_any_text(base_url, ("Customize Additional Buttons", "Tùy chỉnh các nút bổ sung"), exact=False)
                                 time.sleep(0.7)
                                 _http_json(base_url, "POST", "/button", {"button": 2, "report": "abs", "hold_ms": 85}, timeout=10.0)
                                 time.sleep(0.8)
                                 if _tap_text(base_url, "Button 2", exact=False).get("ok"):
-                                    _scroll_to_text(base_url, "Home", direction="down", max_swipes=2)
-                                    _tap_text(base_url, "Home", exact=True)
-                                    _tap(base_url, 0.11, 0.075, wait=0.6)
+                                    _scroll_to_any_text(base_url, ("Home", "Màn hình chính"), direction="down", max_swipes=2)
+                                    _tap_any_text(base_url, ("Home", "Màn hình chính"), exact=True)
+                                    _tap_back(base_url, wait=0.6)
                             if "button 3" not in joined or "control center" not in joined:
-                                _tap_text(base_url, "Customize Additional Buttons", exact=False)
+                                _tap_any_text(base_url, ("Customize Additional Buttons", "Tùy chỉnh các nút bổ sung"), exact=False)
                                 time.sleep(0.7)
                                 _http_json(base_url, "POST", "/button", {"button": 3, "report": "abs", "hold_ms": 85}, timeout=10.0)
                                 time.sleep(0.8)
-                                _scroll_to_text(base_url, "Control Center", direction="down", max_swipes=2)
-                                _tap_text(base_url, "Control Center", exact=True)
-                                _tap(base_url, 0.11, 0.075, wait=0.6)
+                                _scroll_to_any_text(base_url, ("Control Center", "Trung tâm điều khiển"), direction="down", max_swipes=2)
+                                _tap_any_text(base_url, ("Control Center", "Trung tâm điều khiển"), exact=True)
+                                _tap_back(base_url, wait=0.6)
                             setup_updates["button_map_home_cc"] = True
                             setup_updates["perform_touch_gestures_on"] = True
                             notes.append("Button2=Home, Button3=ControlCenter")
@@ -830,11 +884,11 @@ def run_device_onboard(
         logger.start_step("ios_general_safety")
         findings: list[str] = []
         try:
-            _open_app_by_spotlight(base_url, "Settings", layout=kb_layout)
-            if _scroll_to_text(base_url, "General", direction="down", max_swipes=3).get("found"):
-                _tap_text(base_url, "General", exact=True)
+            _open_app_by_spotlight(base_url, "Settings", layout=kb_layout, use_native_open=is_mac_mirroring)
+            if _scroll_to_any_text(base_url, ("General", "Cài đặt chung"), direction="down", max_swipes=3).get("found"):
+                _tap_any_text(base_url, ("General", "Cài đặt chung"), exact=True)
                 # 4a. About -> iOS version
-                if _tap_text(base_url, "About", exact=True).get("ok"):
+                if _tap_any_text(base_url, ("About", "Giới thiệu"), exact=True).get("ok"):
                     o_ab = _ocr(base_url, fresh=True)
                     ver_str, ios_maj = parse_ios_major(o_ab)
                     if ver_str:
@@ -842,38 +896,38 @@ def run_device_onboard(
                         findings.append(f"iOS {ver_str}")
                         if ios_maj is not None and ios_maj < 26 and logger.state["device"].get("profile") == "iphone":
                             _http_json(base_url, "POST", "/input_mode", {"abs_scale_x": 1.0, "abs_scale_y": 1.0}, timeout=8.0)
-                    _tap(base_url, 0.11, 0.075, wait=0.6)
+                    _tap_back(base_url, wait=0.6)
 
-                # 4b. AirPlay & Continuity -> Automatically AirPlay = Never
-                if _scroll_to_text(base_url, "AirPlay", direction="down", max_swipes=3).get("found"):
+                # 4b. AirPlay & Continuity -> Automatically AirPlay = Never (Windows AirPlay only)
+                if not is_mac_mirroring and _scroll_to_any_text(base_url, ("AirPlay",), direction="down", max_swipes=3).get("found"):
                     _tap_text(base_url, "AirPlay", exact=False)
-                    if _tap_text(base_url, "Automatically AirPlay", exact=False).get("ok"):
-                        _tap_text(base_url, "Never", exact=True)
+                    if _tap_any_text(base_url, ("Automatically AirPlay", "Tự động AirPlay"), exact=False).get("ok"):
+                        _tap_any_text(base_url, ("Never", "Không bao giờ"), exact=True)
                         setup_updates["airplay_auto_never"] = True
                         findings.append("Automatically AirPlay=Never")
-                        _tap(base_url, 0.11, 0.075, wait=0.5)
-                    _tap(base_url, 0.11, 0.075, wait=0.6)
+                        _tap_back(base_url, wait=0.5)
+                    _tap_back(base_url, wait=0.6)
 
                 # 4c. Software Update -> Automatic Updates OFF
                 _scroll(base_url, wheel=-6, steps=6)
-                if _tap_text(base_url, "Software Update", exact=False).get("ok"):
+                if _tap_any_text(base_url, ("Software Update", "Cập nhật phần mềm"), exact=False).get("ok"):
                     time.sleep(1.2)
-                    if _tap_text(base_url, "Automatic Updates", exact=False).get("ok"):
+                    if _tap_any_text(base_url, ("Automatic Updates", "Tự động cập nhật"), exact=False).get("ok"):
                         _tap_toggle(base_url, "iOS Updates", state="off")
                         _tap_toggle(base_url, "Security Responses", state="off")
                         setup_updates["auto_update_off"] = True
                         findings.append("Automatic Updates=OFF")
-                        _tap(base_url, 0.11, 0.075, wait=0.5)
-                    _tap(base_url, 0.11, 0.075, wait=0.6)
+                        _tap_back(base_url, wait=0.5)
+                    _tap_back(base_url, wait=0.6)
 
                 # 4d. Language & Region check
-                if _scroll_to_text(base_url, "Language", direction="down", max_swipes=3).get("found"):
-                    _tap_text(base_url, "Language", exact=False)
+                if _scroll_to_any_text(base_url, ("Language", "Ngôn ngữ"), direction="down", max_swipes=3).get("found"):
+                    _tap_any_text(base_url, ("Language", "Ngôn ngữ"), exact=False)
                     o_lr = _ocr(base_url, fresh=True)
                     lr_txt = " ".join(str(ln.get("text", "")).lower() for ln in (o_lr.get("lines") or []))
-                    us_reg = "united states" in lr_txt
+                    us_reg = ("united states" in lr_txt) or ("hoa kỳ" in lr_txt)
                     findings.append("Region=United States" if us_reg else "WARN Region!=US")
-                    _tap(base_url, 0.11, 0.075, wait=0.6)
+                    _tap_back(base_url, wait=0.6)
 
             logger.end_step("ios_general_safety", "fixed" if findings else "warn", "; ".join(findings) or "Chưa hoàn tất kiểm tra General")
         except Exception as exc:
@@ -890,7 +944,7 @@ def run_device_onboard(
         logger.start_step("vpn_and_timezone")
         detected_ip = (proxy_ip or "").strip()
         if not detected_ip and not dry_run:
-            _open_app_by_spotlight(base_url, "Shadowrocket", layout=kb_layout)
+            _open_app_by_spotlight(base_url, "Shadowrocket", layout=kb_layout, use_native_open=is_mac_mirroring)
             time.sleep(0.8)
             o_vpn = _ocr(base_url, fresh=True)
             detected_ip = extract_public_ipv4_from_ocr(o_vpn)
@@ -931,16 +985,19 @@ def run_device_onboard(
                     logger.end_step("vpn_and_timezone", "pass", f"[DRY-RUN] IP {detected_ip} -> {city}, {region} ({tz}) — sẽ khóa Date & Time sang '{city}'", {"geo": geo})
                 else:
                     # Navigate Settings -> General -> Date & Time and lock to US city
-                    _open_app_by_spotlight(base_url, "Settings", layout=kb_layout)
-                    if _scroll_to_text(base_url, "General", direction="down", max_swipes=3).get("found"):
-                        _tap_text(base_url, "General", exact=True)
-                        if _scroll_to_text(base_url, "Date & Time", direction="down", max_swipes=3).get("found"):
-                            _tap_text(base_url, "Date & Time", exact=False)
+                    _open_app_by_spotlight(base_url, "Settings", layout=kb_layout, use_native_open=is_mac_mirroring)
+                    if _scroll_to_any_text(base_url, ("General", "Cài đặt chung"), direction="down", max_swipes=3).get("found"):
+                        _tap_any_text(base_url, ("General", "Cài đặt chung"), exact=True)
+                        if _scroll_to_any_text(base_url, ("Date & Time", "Ngày & Giờ"), direction="down", max_swipes=3).get("found"):
+                            _tap_any_text(base_url, ("Date & Time", "Ngày & Giờ"), exact=False)
                             _tap_toggle(base_url, "Set Automatically", state="off")
                             time.sleep(0.5)
-                            if city and _tap_text(base_url, "Time Zone", exact=False).get("ok"):
+                            if city and _tap_any_text(base_url, ("Time Zone", "Múi giờ"), exact=False).get("ok"):
                                 time.sleep(0.6)
-                                _type_onscreen(base_url, city.lower(), url_keyboard=False, layout=kb_layout)
+                                if is_mac_mirroring:
+                                    _http_json(base_url, "POST", "/hid_type", {"text": city, "method": "keys"}, timeout=12.0)
+                                else:
+                                    _type_onscreen(base_url, city.lower(), url_keyboard=False, layout=kb_layout)
                                 time.sleep(0.6)
                                 _tap_text(base_url, city, exact=False)
                                 time.sleep(0.6)
@@ -976,27 +1033,35 @@ def run_device_onboard(
         else:
             installed_notes: list[str] = []
             if phone_app_url:
-                _open_app_by_spotlight(base_url, "Safari", layout=kb_layout)
+                _open_app_by_spotlight(base_url, "Safari", layout=kb_layout, use_native_open=is_mac_mirroring)
                 # Tap bottom Safari URL bar and type host URL
                 _tap(base_url, 0.50, 0.885, wait=0.8)
-                _tap(base_url, 0.908, 0.635, wait=0.35)
                 clean_url = phone_app_url.replace("http://", "")
-                _type_onscreen(base_url, clean_url, url_keyboard=True, layout=kb_layout)
-                _tap(base_url, 0.915, 0.885, wait=2.2)
+                if is_mac_mirroring:
+                    _http_json(base_url, "POST", "/hid_type", {"text": clean_url, "method": "keys", "press_enter": True}, timeout=12.0)
+                    time.sleep(2.0)
+                else:
+                    _tap(base_url, 0.908, 0.635, wait=0.35)
+                    _type_onscreen(base_url, clean_url, url_keyboard=True, layout=kb_layout)
+                    _tap(base_url, 0.915, 0.885, wait=2.2)
                 # Share -> scroll down -> Add to Home Screen -> Add
                 _tap(base_url, 0.495, 0.94, wait=0.9)
-                _scroll(base_url, wheel=5, steps=8, x=0.50, y=0.82, wait=0.6)
-                if _tap_text(base_url, "Add to Home Screen", exact=False).get("ok"):
+                _scroll(base_url, wheel=-6 if is_mac_mirroring else 5, steps=8, x=0.50, y=0.82, wait=0.6)
+                if _tap_any_text(base_url, ("Add to Home Screen", "Thêm vào MH chính"), exact=False).get("ok"):
                     time.sleep(0.7)
-                    _tap_text(base_url, "Add", exact=True)
+                    _tap_any_text(base_url, ("Add", "Thêm"), exact=True)
                     installed_notes.append(f"Remote Studio Home Screen ({phone_app_url})")
             if links.get("sync_media_url"):
-                _open_app_by_spotlight(base_url, "Safari", layout=kb_layout)
+                _open_app_by_spotlight(base_url, "Safari", layout=kb_layout, use_native_open=is_mac_mirroring)
                 _tap(base_url, 0.50, 0.885, wait=0.8)
-                _tap(base_url, 0.908, 0.635, wait=0.35)
-                _type_onscreen(base_url, links["sync_media_url"], url_keyboard=True, layout=kb_layout)
-                _tap(base_url, 0.915, 0.885, wait=3.0)
-                if _tap_text(base_url, "Add Shortcut", exact=False).get("ok"):
+                if is_mac_mirroring:
+                    _http_json(base_url, "POST", "/hid_type", {"text": links["sync_media_url"], "method": "keys", "press_enter": True}, timeout=12.0)
+                    time.sleep(2.8)
+                else:
+                    _tap(base_url, 0.908, 0.635, wait=0.35)
+                    _type_onscreen(base_url, links["sync_media_url"], url_keyboard=True, layout=kb_layout)
+                    _tap(base_url, 0.915, 0.885, wait=3.0)
+                if _tap_any_text(base_url, ("Add Shortcut", "Thêm phím tắt"), exact=False).get("ok"):
                     setup_updates["shortcut_sync_media"] = True
                     installed_notes.append("sync Media (1-tap iCloud)")
             else:
@@ -1014,7 +1079,7 @@ def run_device_onboard(
         logger.start_step("audit_channel_and_sync")
         audit_notes: list[str] = []
         if platform in ("tiktok", "dual") and not dry_run:
-            _open_app_by_spotlight(base_url, "TikTok", layout=kb_layout)
+            _open_app_by_spotlight(base_url, "TikTok", layout=kb_layout, use_native_open=is_mac_mirroring)
             time.sleep(2.5)
             _, tt_res = _http_json(base_url, "GET", "/guard/tiktok_env?fresh=1", timeout=20.0)
             tt_env = (tt_res or {}).get("tiktok_env") or {}

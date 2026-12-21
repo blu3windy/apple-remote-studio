@@ -245,6 +245,9 @@ class MacMirroringDriver:
         self.humanize = bool(humanize)
         self._last_cursor: tuple[float, float] | None = None
         self._last_window: dict[str, Any] | None = None
+        self._last_window_ts: float = 0.0
+        self._last_capture_method: str = ""
+        self._quartz_mem_ok: bool | None = None
 
     def launch_app(self) -> tuple[bool, str]:
         if sys.platform != "darwin":
@@ -255,10 +258,13 @@ class MacMirroringDriver:
         except Exception as exc:
             return False, f"Cannot launch iPhone Mirroring: {exc}"
 
-    def find_window(self) -> dict[str, Any] | None:
-        """Locate active com.apple.ScreenContinuity window dynamically."""
+    def find_window(self, *, use_cache: bool = True, cache_ttl: float = 1.5) -> dict[str, Any] | None:
+        """Locate active com.apple.ScreenContinuity window dynamically (with short 1.5s TTL cache)."""
         if sys.platform != "darwin":
             return None
+        now = time.monotonic()
+        if use_cache and self._last_window is not None and (now - self._last_window_ts) < cache_ttl:
+            return self._last_window
         try:
             import Cocoa  # type: ignore
             import Quartz  # type: ignore
@@ -302,49 +308,117 @@ class MacMirroringDriver:
                     "setup_dialog": bool(aspect > 0.72),
                 }
         self._last_window = best
+        self._last_window_ts = time.monotonic()
         return best
 
     def _activate_window(self, pid: int) -> None:
         try:
             import Cocoa  # type: ignore
 
+            ws = Cocoa.NSWorkspace.sharedWorkspace()
+            front = ws.frontmostApplication() if ws is not None else None
+            if front is not None and int(front.processIdentifier()) == int(pid):
+                return
             app = Cocoa.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
             if app is not None:
                 app.activateWithOptions_(Cocoa.NSApplicationActivateIgnoringOtherApps)
-                time.sleep(0.06)
+                time.sleep(0.05)
         except Exception:
             pass
 
+    def _crop_titlebar(self, im: Image.Image, bounds: dict[str, float], content: dict[str, float]) -> Image.Image:
+        scale_y = im.height / max(1.0, bounds["h"])
+        crop_top = int(round((content["y"] - bounds["y"]) * scale_y))
+        if 0 < crop_top < im.height - 60:
+            return im.crop((0, crop_top, im.width, im.height))
+        return im
+
+    @staticmethod
+    def _is_mostly_blank(im: Image.Image) -> bool:
+        try:
+            small = im.resize((24, 24)).convert("RGB")
+            ext = small.getextrema()
+            return all((hi - lo) <= 3 for lo, hi in ext)
+        except Exception:
+            return False
+
+    def _capture_quartz_in_memory(self, wid: int, bounds: dict[str, float], content: dict[str, float]) -> Image.Image | None:
+        """Ultra-fast (~15-30ms) in-memory Quartz window capture (zero subprocess, zero disk I/O)."""
+        if self._quartz_mem_ok is False:
+            return None
+        try:
+            import Quartz  # type: ignore
+
+            cgimg = Quartz.CGWindowListCreateImage(
+                Quartz.CGRectNull,
+                Quartz.kCGWindowListOptionIncludingWindow,
+                int(wid),
+                Quartz.kCGWindowImageBoundsIgnoreFraming | Quartz.kCGWindowImageNominalResolution,
+            )
+            if cgimg is None:
+                self._quartz_mem_ok = False
+                return None
+            w = int(Quartz.CGImageGetWidth(cgimg))
+            h = int(Quartz.CGImageGetHeight(cgimg))
+            if w < 100 or h < 180:
+                return None
+            bpr = int(Quartz.CGImageGetBytesPerRow(cgimg))
+            prov = Quartz.CGImageGetDataProvider(cgimg)
+            data = Quartz.CGDataProviderCopyData(prov)
+            if not data:
+                return None
+            raw = bytes(data)
+            im = Image.frombuffer("RGBA", (w, h), raw, "raw", "BGRA", bpr, 1).convert("RGB")
+            im = self._crop_titlebar(im, bounds, content)
+            if self._is_mostly_blank(im):
+                return None
+            self._quartz_mem_ok = True
+            return im
+        except Exception:
+            self._quartz_mem_ok = False
+            return None
+
     def capture_image(self) -> tuple[Image.Image | None, dict[str, Any]]:
-        """Capture clean iPhone content frame (cropped below titlebar)."""
-        win = self.find_window()
+        """Capture clean iPhone content frame (in-memory Quartz fast path -> fast screencapture JPG fallback)."""
+        win = self.find_window(use_cache=True)
         if not win:
             return None, {"ok": False, "error": "iPhone Mirroring window not open or not visible"}
         wid = int(win["window_id"])
         bounds = win["bounds"]
         content = win["content"]
 
-        # Method 1: Fast native screencapture -l <wid> (compatible with macOS 15+ ScreenCaptureKit)
+        # Method 1: Ultra-fast in-memory Quartz capture (~15-30ms)
+        mem_im = self._capture_quartz_in_memory(wid, bounds, content)
+        if mem_im is not None:
+            self._last_capture_method = "quartz_mem"
+            return mem_im, {
+                "ok": True,
+                "window_id": wid,
+                "capture_method": "quartz_mem",
+                "width": mem_im.width,
+                "height": mem_im.height,
+                "video_size": f"{mem_im.width}x{mem_im.height}",
+            }
+
+        # Method 2: Native screencapture -t jpg (compatible with macOS 15+ ScreenCaptureKit, ~2-3x faster than PNG)
         tmp_path: Path | None = None
         try:
-            with tempfile.NamedTemporaryFile(prefix="ar_mirror_", suffix=".png", delete=False) as tf:
+            with tempfile.NamedTemporaryFile(prefix="ar_mirror_", suffix=".jpg", delete=False) as tf:
                 tmp_path = Path(tf.name)
             proc = subprocess.run(
-                ["screencapture", "-l", str(wid), "-x", "-o", str(tmp_path)],
+                ["screencapture", "-l", str(wid), "-x", "-o", "-t", "jpg", str(tmp_path)],
                 capture_output=True,
                 timeout=4.0,
             )
             if proc.returncode == 0 and tmp_path.exists() and tmp_path.stat().st_size > 200:
                 with Image.open(tmp_path) as raw_im:
                     im = raw_im.convert("RGB")
-                # Crop macOS titlebar proportionally to Retina backing scale
-                scale_y = im.height / max(1.0, bounds["h"])
-                crop_top = int(round((content["y"] - bounds["y"]) * scale_y))
-                if 0 < crop_top < im.height - 60:
-                    im = im.crop((0, crop_top, im.width, im.height))
+                im = self._crop_titlebar(im, bounds, content)
+                self._last_capture_method = "screencapture_jpg"
                 return im, {
                     "ok": True,
                     "window_id": wid,
+                    "capture_method": "screencapture_jpg",
                     "width": im.width,
                     "height": im.height,
                     "video_size": f"{im.width}x{im.height}",
@@ -357,6 +431,8 @@ class MacMirroringDriver:
                     tmp_path.unlink(missing_ok=True)
                 except OSError:
                     pass
+        # Window may have changed ID; invalidate cache once
+        self._last_window = None
         return None, {"ok": False, "error": "Screen Recording permission required or Mirroring window minimized"}
 
     def _post_mouse(self, event_type: int, x: float, y: float, button: int = 0) -> None:
@@ -511,6 +587,54 @@ class MacMirroringDriver:
 
     def spotlight(self) -> tuple[bool, str]:
         return self._send_cmd_key(20)  # kVK_ANSI_3 = 20
+
+    def type_text(self, text: str, *, delay_ms: int = 18, press_enter: bool = False) -> tuple[bool, str]:
+        """Send direct keyboard characters via CGEventKeyboardSetUnicodeString (works in Spotlight & URL bars)."""
+        win = self.find_window(use_cache=True)
+        if not win:
+            return False, "iPhone Mirroring window not found"
+        self._activate_window(win["pid"])
+        import Quartz  # type: ignore
+
+        txt = str(text or "")
+        per_char = max(0.008, float(delay_ms) / 1000.0)
+        for ch in txt:
+            if ch == "\n":
+                self._send_key(36, flags=0, hold_ms=30)
+            else:
+                ev_down = Quartz.CGEventCreateKeyboardEvent(None, 0, True)
+                ev_up = Quartz.CGEventCreateKeyboardEvent(None, 0, False)
+                Quartz.CGEventKeyboardSetUnicodeString(ev_down, len(ch), ch)
+                Quartz.CGEventKeyboardSetUnicodeString(ev_up, len(ch), ch)
+                Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev_down)
+                time.sleep(0.012)
+                Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev_up)
+            time.sleep(per_char * (random.uniform(0.75, 1.35) if self.humanize else 1.0))
+        if press_enter:
+            time.sleep(0.08)
+            self._send_key(36, flags=0, hold_ms=40)
+        return True, f"Typed {len(txt)} chars via native macOS keyboard"
+
+    def open_app(self, app_name: str) -> tuple[bool, str]:
+        """Launch any iOS app deterministically via Cmd+3 Spotlight + native keyboard typing + Enter."""
+        name = str(app_name or "").strip()
+        if not name:
+            return False, "app_name is required"
+        ok_sp, msg_sp = self.spotlight()
+        if not ok_sp:
+            return False, msg_sp
+        time.sleep(0.38)
+        # Clear any leftover Spotlight search text with Cmd+A + Backspace
+        self._send_cmd_key(0, hold_ms=30)  # Cmd+A
+        time.sleep(0.04)
+        self._send_key(51, flags=0, hold_ms=30)  # Backspace
+        time.sleep(0.06)
+        ok_t, msg_t = self.type_text(name, delay_ms=16, press_enter=False)
+        if not ok_t:
+            return False, msg_t
+        time.sleep(0.45)
+        self._send_key(36, flags=0, hold_ms=40)  # Enter -> launches Top Hit
+        return True, f"Opened '{name}' via Spotlight ({msg_t})"
 
     def paste_text(self, text: str, *, press_enter: bool = False) -> tuple[bool, str]:
         """Set macOS clipboard (Universal Clipboard syncs natively to iPhone Mirroring) & press Cmd+V."""

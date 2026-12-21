@@ -145,6 +145,16 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
 """
 
 
+def compute_frame_diff(img_a: Image.Image, img_b: Image.Image) -> float:
+    """Fast (<0.5ms) mean absolute pixel difference on 64x64 grayscale frames, normalized to 0.0..1.0."""
+    a = img_a.resize((64, 64)).convert("L").tobytes()
+    b = img_b.resize((64, 64)).convert("L").tobytes()
+    if len(a) != len(b) or not a:
+        return 1.0
+    total = sum(abs(x - y) for x, y in zip(a, b))
+    return total / (255.0 * len(a))
+
+
 def _prepare_ocr_image(img: Image.Image) -> tuple[Image.Image, float]:
     """Upscale & mildly sharpen small mirror captures (<1000px max dim) so WinRT OCR reads small UI text."""
     rgb = img.convert("RGB")
@@ -343,10 +353,24 @@ class OcrEngine:
 
         orig_w, orig_h = img.size
         t0 = time.perf_counter()
-        prepared, scale = _prepare_ocr_image(img)
+        rgb = img.convert("RGB")
+        max_dim = max(rgb.width, rgb.height)
+        scale = 1.0
+        if max_dim > 1080:
+            scale = 1080.0 / float(max_dim)
+            prepared = rgb.resize(
+                (max(1, int(round(rgb.width * scale))), max(1, int(round(rgb.height * scale)))),
+                Image.BILINEAR,
+            )
+        elif max_dim < 700 and max_dim > 0:
+            prepared, scale = _prepare_ocr_image(rgb)
+        else:
+            prepared = rgb
         buf = io.BytesIO()
-        prepared.save(buf, format="PNG")
-        ns_data = Foundation.NSData.dataWithBytes_length_(buf.getvalue(), len(buf.getvalue()))
+        # Uncompressed BMP avoids slow zlib PNG compression (~10ms vs ~180ms)
+        prepared.save(buf, format="BMP")
+        raw_bmp = buf.getvalue()
+        ns_data = Foundation.NSData.dataWithBytes_length_(raw_bmp, len(raw_bmp))
         src = Quartz.CGImageSourceCreateWithData(ns_data, None)
         cg_img = Quartz.CGImageSourceCreateImageAtIndex(src, 0, None) if src else None
         if cg_img is None:
