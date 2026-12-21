@@ -856,6 +856,28 @@ async function openMacPermUI(kind) {
   await api("/hub/api/macos/mode", { method: "POST", body: JSON.stringify({ open_permission: kind }) });
   toast("⚙️ Đã mở System Settings macOS — bật công tắc cho Apple Remote (hoặc python3) rồi bấm Kiểm Tra Lại!", 4500);
 }
+async function reloadMacPermsUI() {
+  toast("🔄 Đang khởi động lại App để macOS nhận quyền mới (2 giây)...", 3500);
+  const r = await api("/hub/api/macos/mode", { method: "POST", body: JSON.stringify({ restart_server: true }) });
+  if (r.data?.restarting) {
+    setTimeout(async () => {
+      for (let i = 0; i < 6; i++) {
+        try {
+          const chk = await api("/status");
+          if (chk.status === 200 && chk.data?.ok) {
+            await loadAll(false);
+            toast(chk.data?.macos_permissions?.ready ? "✅ Đã nhận đủ 2 quyền macOS!" : "⚠️ Vẫn còn quyền chưa bật — kiểm tra lại công tắc Trợ năng!");
+            return;
+          }
+        } catch {}
+        await new Promise(res => setTimeout(res, 700));
+      }
+      location.reload();
+    }, 1800);
+  } else {
+    await loadAll(true);
+  }
+}
 async function testMacHomeUI() {
   toast("📱 Đang gửi lệnh Home sang iPhone Mirroring...");
   const r = await api("/home", { method: "POST", body: JSON.stringify({}) });
@@ -933,7 +955,7 @@ function renderPcSetup(root) {
           <div class="row" style="margin-bottom:10px">
             ${!STATE.local_bridge?.macos_permissions?.accessibility ? `<button class="btn warn" onclick="openMacPermUI('accessibility')">🔓 Mở &amp; Bật Accessibility (Trợ năng)</button>` : ""}
             ${!STATE.local_bridge?.macos_permissions?.screen_recording ? `<button class="btn warn" onclick="openMacPermUI('screen_recording')">🎥 Mở &amp; Bật Screen Recording</button>` : ""}
-            <button class="btn primary" onclick="loadAll(true)">🔄 Kiểm Tra Lại Quyền</button>
+            <button class="btn primary" onclick="reloadMacPermsUI()">🔄 Áp Dụng &amp; Kiểm Tra Quyền</button>
           </div>` : `
           <div class="msg ok" style="margin-bottom:10px">✅ Mac đã đủ quyền 100% — sang thẳng tab <b>📦 Đăng Bài</b> hoặc bấm thử nút Test bên dưới!</div>`}
         <div class="row">

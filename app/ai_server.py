@@ -782,6 +782,41 @@ class LocalAiServer:
                             threading.Thread(target=_self_reexec, daemon=True).start()
                     return
                 if parsed.path == "/hub/api/macos/mode":
+                    if body.get("restart_server"):
+                        if not self._is_loopback_client():
+                            self._send_json(403, {"ok": False, "error": "restart_server is restricted to local loopback"})
+                            return
+                        if sys.platform != "darwin":
+                            self._send_json(400, {"ok": False, "error": "restart_server is macOS-only"})
+                            return
+                        self._send_json(200, {"ok": True, "restarting": True, "message": "Đang khởi động lại Apple Remote để nhận quyền macOS mới..."})
+
+                        def _mac_restart() -> None:
+                            import subprocess as _sp
+                            import time as _t
+
+                            _t.sleep(0.6)
+                            app_bundle = Path("/Applications/Apple Remote.app")
+                            run_dir = os.environ.get("APPLE_REMOTE_RUN_DIR", "")
+                            run_entry = Path(run_dir) / "app" / "macos_headless.py" if run_dir else (APP_DIR / "macos_headless.py")
+                            try:
+                                engine.shutdown()
+                            except Exception:
+                                pass
+                            if app_bundle.is_dir():
+                                try:
+                                    _sp.Popen(
+                                        ["/bin/sh", "-c", 'sleep 0.6; APPLE_REMOTE_NO_OPEN=1 open -a "/Applications/Apple Remote.app"'],
+                                        start_new_session=True,
+                                    )
+                                    os._exit(0)
+                                except Exception:
+                                    pass
+                            if run_entry.is_file():
+                                os.execv(sys.executable, [sys.executable, "-X", "utf8", str(run_entry)])
+
+                        threading.Thread(target=_mac_restart, daemon=True).start()
+                        return
                     if body.get("open_permission"):
                         ok_p = False
                         if hasattr(engine, "open_permission_settings"):
