@@ -5,6 +5,7 @@ import io
 import json
 import os
 import sys
+import time
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import socketserver
@@ -236,7 +237,11 @@ class LocalAiServer:
         media_inbox = self.media_inbox
         studio_hub = self.studio_hub
 
+        ts_stop_evt = self._ts_stop
+
         class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
             def log_message(self, format: str, *args) -> None:  # noqa: A002
                 pass
 
@@ -453,6 +458,46 @@ class LocalAiServer:
                     self.send_header("Cache-Control", "no-store")
                     self.end_headers()
                     self.wfile.write(raw)
+                    return
+
+                if parsed.path in ("/stream.mjpeg", "/stream"):
+                    if not self._check_enabled():
+                        return
+                    fps = max(1.0, min(30.0, float(qs.get("fps", ["12"])[0] or "12")))
+                    quality = max(35, min(92, int(qs.get("q", ["74"])[0] or "74")))
+                    use_grid = qs.get("grid", ["0"])[0] in ("1", "true", "yes")
+                    interval = 1.0 / fps
+                    self.send_response(200)
+                    self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                    self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.close_connection = True
+                    try:
+                        while not ts_stop_evt.is_set():
+                            t0 = time.monotonic()
+                            img, _meta = engine.capture_ipad_screenshot()
+                            if img is not None:
+                                out_img = draw_grid_overlay(img) if use_grid else img
+                                buf_j = io.BytesIO()
+                                out_img.convert("RGB").save(buf_j, format="JPEG", quality=quality)
+                                jpg = buf_j.getvalue()
+                                hdr = (
+                                    b"--frame\r\n"
+                                    b"Content-Type: image/jpeg\r\n"
+                                    + f"Content-Length: {len(jpg)}\r\n\r\n".encode("ascii")
+                                )
+                                self.wfile.write(hdr)
+                                self.wfile.write(jpg)
+                                self.wfile.write(b"\r\n")
+                                self.wfile.flush()
+                            rem = interval - (time.monotonic() - t0)
+                            if rem > 0.004:
+                                time.sleep(rem)
+                            elif img is None:
+                                time.sleep(0.25)
+                    except (BrokenPipeError, ConnectionError, OSError):
+                        pass
                     return
 
                 if parsed.path == "/screenshot":

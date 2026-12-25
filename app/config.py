@@ -6,7 +6,7 @@ import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-APP_VERSION = "6.1.4"
+APP_VERSION = "6.2.0"
 DEFAULT_GITHUB_REPO = "blu3windy/apple-remote-studio"
 
 
@@ -242,7 +242,7 @@ class AppConfig:
     remote_bridge_url: str = "http://127.0.0.1:18765"
     ssh_tunnel_host: str = ""
     tunnel_local_port: int = 18765
-    use_target_fps: float = 4.0
+    use_target_fps: float = 12.0
     theme: str = "dark"
     uxplay_exe: str = DEFAULT_UXPLAY_EXE
     saved_devices: list[dict] = field(default_factory=lambda: [dict(d) for d in DEFAULT_SAVED_DEVICES])
@@ -436,7 +436,7 @@ class AppConfig:
             cfg.app_role = normalize_app_role(cfg.app_role)
             cfg.airplay_reset_sec = max(8, min(30, int(cfg.airplay_reset_sec or 12)))
             cfg.tunnel_local_port = max(1024, min(65535, int(cfg.tunnel_local_port or 18765)))
-            cfg.use_target_fps = max(0.0, min(15.0, float(cfg.use_target_fps if cfg.use_target_fps is not None else 4.0)))
+            cfg.use_target_fps = max(0.0, min(30.0, float(cfg.use_target_fps if cfg.use_target_fps is not None else 12.0)))
             cfg.mouse_range_x = max(80.0, min(5000.0, float(cfg.mouse_range_x or 414.0)))
             cfg.mouse_range_y = max(80.0, min(5000.0, float(cfg.mouse_range_y or 896.0)))
             cfg.mouse_step = max(2, min(60, int(cfg.mouse_step or 10)))

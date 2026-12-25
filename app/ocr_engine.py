@@ -156,17 +156,19 @@ def compute_frame_diff(img_a: Image.Image, img_b: Image.Image) -> float:
 
 
 def _prepare_ocr_image(img: Image.Image) -> tuple[Image.Image, float]:
-    """Upscale & mildly sharpen small mirror captures (<1000px max dim) so WinRT OCR reads small UI text."""
+    """Fast upscale of small mirror captures (<1000px max dim) so WinRT OCR reads small UI text cleanly."""
     rgb = img.convert("RGB")
     max_dim = max(rgb.width, rgb.height)
     if max_dim <= 0:
         return rgb, 1.0
     if max_dim < 1000:
-        scale = min(2.6, max(1.6, 1360.0 / float(max_dim)))
+        target = 1180.0 if max_dim >= 760 else 1320.0
+        scale = min(2.6, max(1.25, target / float(max_dim)))
         nw = max(1, int(round(rgb.width * scale)))
         nh = max(1, int(round(rgb.height * scale)))
-        up = rgb.resize((nw, nh), Image.BICUBIC)
-        if max_dim < 900:
+        resample = Image.Resampling.BILINEAR if max_dim >= 760 else Image.Resampling.BICUBIC
+        up = rgb.resize((nw, nh), resample)
+        if max_dim < 760:
             up = up.filter(ImageFilter.UnsharpMask(radius=1.0, percent=110, threshold=2))
         return up, scale
     return rgb, 1.0
@@ -329,6 +331,9 @@ class OcrEngine:
         self._rapid = None
         self._native_available: bool | None = None
         self._vision_available: bool | None = None
+        self._win_ocr_engine: Any = None
+        self._win_loop: Any = None
+        self._win_thread: threading.Thread | None = None
 
     def _has_macos_vision_ocr(self) -> bool:
         if sys.platform != "darwin":
@@ -463,40 +468,83 @@ class OcrEngine:
             try:
                 import winrt.windows.graphics.imaging  # noqa: F401
                 import winrt.windows.media.ocr  # noqa: F401
-                import winrt.windows.storage.streams  # noqa: F401
 
                 self._native_available = True
             except Exception:
                 self._native_available = False
         return self._native_available
 
+    def _ensure_native_runtime(self):
+        import asyncio
+        from winrt.windows.media.ocr import OcrEngine as WinOcrEngine
+
+        with self._lock:
+            if self._win_ocr_engine is None:
+                eng = None
+                try:
+                    from winrt.windows.globalization import Language
+
+                    eng = WinOcrEngine.try_create_from_language(Language("en-US"))
+                except Exception:
+                    eng = None
+                if eng is None:
+                    eng = WinOcrEngine.try_create_from_user_profile_languages()
+                self._win_ocr_engine = eng
+            if self._win_loop is None and self._win_ocr_engine is not None:
+                loop = asyncio.new_event_loop()
+                th = threading.Thread(target=loop.run_forever, name="winrt-ram-ocr", daemon=True)
+                th.start()
+                self._win_loop = loop
+                self._win_thread = th
+            return self._win_ocr_engine, self._win_loop
+
     def _recognize_native_winrt(self, img: Image.Image) -> dict[str, Any]:
         import asyncio
         import io
+        from winrt.windows.graphics.imaging import BitmapDecoder, BitmapPixelFormat, SoftwareBitmap
 
-        from winrt.windows.graphics.imaging import BitmapDecoder
-        from winrt.windows.media.ocr import OcrEngine as WinOcrEngine
-        from winrt.windows.storage.streams import DataWriter, InMemoryRandomAccessStream
+        engine, loop = self._ensure_native_runtime()
+        if engine is None or loop is None:
+            return {"ok": False, "engine": "winrt_native", "error": "No WinRT OCR language pack"}
 
         orig_w, orig_h = img.size
         t0 = time.perf_counter()
         prepared, scale = _prepare_ocr_image(img)
-        buf = io.BytesIO()
-        prepared.save(buf, format="BMP")
-        raw_bytes = buf.getvalue()
+
+        sbmp_direct = None
+        try:
+            from winrt.windows.security.cryptography import CryptographicBuffer
+
+            rgba = prepared.convert("RGBA")
+            ibuf = CryptographicBuffer.create_from_byte_array(rgba.tobytes())
+            sbmp_direct = SoftwareBitmap.create_copy_from_buffer(
+                ibuf,
+                BitmapPixelFormat.RGBA8,
+                rgba.width,
+                rgba.height,
+            )
+        except Exception:
+            sbmp_direct = None
+
+        raw_bmp = None
+        if sbmp_direct is None:
+            buf = io.BytesIO()
+            prepared.save(buf, format="BMP")
+            raw_bmp = buf.getvalue()
 
         async def _run():
-            engine = WinOcrEngine.try_create_from_user_profile_languages()
-            if engine is None:
-                return {"ok": False, "engine": "winrt_native", "error": "No WinRT OCR language pack"}
-            stream = InMemoryRandomAccessStream()
-            writer = DataWriter(stream.get_output_stream_at(0))
-            writer.write_bytes(raw_bytes)
-            await writer.store_async()
-            await writer.flush_async()
-            stream.seek(0)
-            decoder = await BitmapDecoder.create_async(stream)
-            bmp = await decoder.get_software_bitmap_async()
+            bmp = sbmp_direct
+            if bmp is None:
+                from winrt.windows.storage.streams import DataWriter, InMemoryRandomAccessStream
+
+                stream = InMemoryRandomAccessStream()
+                writer = DataWriter(stream.get_output_stream_at(0))
+                writer.write_bytes(raw_bmp)
+                await writer.store_async()
+                await writer.flush_async()
+                stream.seek(0)
+                decoder = await BitmapDecoder.create_async(stream)
+                bmp = await decoder.get_software_bitmap_async()
             res = await engine.recognize_async(bmp)
             w = float(bmp.pixel_width)
             h = float(bmp.pixel_height)
@@ -545,7 +593,8 @@ class OcrEngine:
                 "lines": lines_out,
             }
 
-        out = asyncio.run(_run())
+        fut = asyncio.run_coroutine_threadsafe(_run(), loop)
+        out = fut.result(timeout=6.0)
         out["elapsed_ms"] = int(round((time.perf_counter() - t0) * 1000))
         return out
 
@@ -623,6 +672,12 @@ class OcrEngine:
             if self._ps_worker is not None:
                 self._ps_worker.close()
                 self._ps_worker = None
+            if self._win_loop is not None:
+                try:
+                    self._win_loop.call_soon_threadsafe(self._win_loop.stop)
+                except Exception:
+                    pass
+                self._win_loop = None
 
 
 # ---------------------------------------------------------------------------

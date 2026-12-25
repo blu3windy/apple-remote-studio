@@ -17,9 +17,8 @@ from urllib.parse import urlparse
 from PIL import Image
 
 from config import AppConfig, BASE_DIR, normalize_app_role
+from core.http_pool import HTTP_POOL, iter_mjpeg_frames
 from models import EngineStatus, can_run_bridge, detect_tailscale_ipv4
-
-_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def _tcp_open(host: str, port: int, timeout: float = 0.45) -> bool:
@@ -31,30 +30,11 @@ def _tcp_open(host: str, port: int, timeout: float = 0.45) -> bool:
 
 
 def _http_json(method: str, url: str, body: dict | None = None, timeout: float = 4.0) -> dict:
-    data = json.dumps(body).encode("utf-8") if body is not None else None
-    headers = {"Content-Type": "application/json"} if data is not None else {}
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    try:
-        with _OPENER.open(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        try:
-            return json.loads(exc.read().decode("utf-8"))
-        except Exception:
-            return {"ok": False, "error": f"HTTP {exc.code}"}
-    except Exception as exc:
-        return {"ok": False, "error": str(exc)}
+    return HTTP_POOL.request_json(method, url, body=body, timeout=timeout)
 
 
 def _http_bytes(url: str, timeout: float = 2.5) -> bytes | None:
-    req = urllib.request.Request(url, method="GET")
-    try:
-        with _OPENER.open(req, timeout=timeout) as resp:
-            if resp.status == 200:
-                return resp.read()
-    except Exception:
-        pass
-    return None
+    return HTTP_POOL.get_bytes(url, timeout=timeout)
 
 
 class TunnelManager:
@@ -191,7 +171,7 @@ class RemoteClientEngine:
         self._logs: collections.deque[str] = collections.deque(maxlen=300)
         self._tunnel = TunnelManager(config.ssh_tunnel_host, config.tunnel_local_port)
         self._active_base_url: str = (config.remote_bridge_url or f"http://127.0.0.1:{config.tunnel_local_port}").rstrip("/")
-        self._target_fps: float = float(config.use_target_fps if config.use_target_fps is not None else 4.0)
+        self._target_fps: float = float(config.use_target_fps if config.use_target_fps is not None else 12.0)
         self._frame_times: collections.deque[float] = collections.deque(maxlen=40)
         self._last_tunnel_try: float = 0.0
         self._status = EngineStatus(
@@ -220,7 +200,7 @@ class RemoteClientEngine:
             return self._target_fps
 
     def set_target_fps(self, fps: float) -> None:
-        fps = max(0.0, min(15.0, float(fps)))
+        fps = max(0.0, min(30.0, float(fps)))
         with self._lock:
             self._target_fps = fps
         self.config.use_target_fps = fps
@@ -381,6 +361,21 @@ class RemoteClientEngine:
             tick += 1
             time.sleep(0.9)
 
+    def _ingest_jpeg_frame(self, raw: bytes, latency_ms: int) -> None:
+        try:
+            img = Image.open(io.BytesIO(raw)).convert("RGB")
+            now = time.monotonic()
+            with self._lock:
+                self._latest_frame = img
+                self._latest_frame_seq += 1
+                self._frame_times.append(now)
+                while self._frame_times and (now - self._frame_times[0]) > 3.0:
+                    self._frame_times.popleft()
+                self._status.stream_fps = round(len(self._frame_times) / 3.0, 1)
+                self._status.stream_latency_ms = max(1, int(latency_ms))
+        except Exception:
+            pass
+
     def _stream_loop(self) -> None:
         while not self._closing:
             with self._lock:
@@ -390,24 +385,39 @@ class RemoteClientEngine:
             if not can_pull or fps <= 0:
                 time.sleep(0.25)
                 continue
+
+            # 1. Primary: Persistent single-socket MJPEG stream (12-25 FPS smooth, 0 TCP handshakes)
+            mjpeg_ok = False
+            t_prev = time.monotonic()
+            try:
+                stream_url = f"{url}/stream.mjpeg?fps={fps:g}&q=74"
+                for jpg in iter_mjpeg_frames(stream_url, timeout=4.5):
+                    mjpeg_ok = True
+                    now = time.monotonic()
+                    self._ingest_jpeg_frame(jpg, int(round((now - t_prev) * 1000)))
+                    t_prev = now
+                    with self._lock:
+                        still_ok = (
+                            not self._closing
+                            and self._bridge_reachable
+                            and self._status.airplay_window
+                            and self._target_fps == fps
+                            and self._active_base_url == url
+                        )
+                    if not still_ok:
+                        break
+            except Exception:
+                pass
+            if mjpeg_ok:
+                continue
+
+            # 2. Fallback: HTTP/1.1 Keep-Alive frame fetch (for older Bridge versions)
             t0 = time.monotonic()
             raw = _http_bytes(f"{url}/screenshot?fmt=jpg&q=78&nosave=1", timeout=2.5)
             elapsed = time.monotonic() - t0
             if raw:
-                try:
-                    img = Image.open(io.BytesIO(raw)).convert("RGB")
-                    now = time.monotonic()
-                    with self._lock:
-                        self._latest_frame = img
-                        self._latest_frame_seq += 1
-                        self._frame_times.append(now)
-                        while self._frame_times and (now - self._frame_times[0]) > 3.0:
-                            self._frame_times.popleft()
-                        self._status.stream_fps = round(len(self._frame_times) / 3.0, 1)
-                        self._status.stream_latency_ms = int(round(elapsed * 1000))
-                except Exception:
-                    pass
-                min_gap = 0.03 if fps >= 10 else max(0.04, (1.0 / fps) - elapsed)
+                self._ingest_jpeg_frame(raw, int(round(elapsed * 1000)))
+                min_gap = 0.02 if fps >= 15 else max(0.03, (1.0 / fps) - elapsed)
                 time.sleep(min_gap)
             else:
                 time.sleep(0.25)
