@@ -6,7 +6,7 @@ import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-APP_VERSION = "6.1.2"
+APP_VERSION = "6.1.3"
 DEFAULT_GITHUB_REPO = "blu3windy/apple-remote-studio"
 
 

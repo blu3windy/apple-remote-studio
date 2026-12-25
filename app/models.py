@@ -28,9 +28,28 @@ def parse_tailscale_ipv4_from_text(text: str) -> str:
 
 def detect_tailscale_ipv4() -> str:
     """Return local Tailscale CGNAT IPv4 (100.64.0.0/10) if active, else ''."""
+    net = ipaddress.IPv4Network("100.64.0.0/10")
+    # 1. Fast zero-subprocess adapter check (<0.5ms; safe for background polling on Windows)
+    try:
+        import socket
+
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            cand = info[4][0]
+            try:
+                if ipaddress.IPv4Address(cand) in net:
+                    return cand
+            except ValueError:
+                continue
+    except Exception:
+        pass
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
     cmds: list[list[str]] = [["tailscale", "ip", "-4"]]
-    if sys.platform == "darwin":
+    if os.name == "nt":
+        cmds.extend([
+            [r"C:\Program Files\Tailscale\tailscale.exe", "ip", "-4"],
+            [r"C:\Program Files (x86)\Tailscale\tailscale.exe", "ip", "-4"],
+        ])
+    elif sys.platform == "darwin":
         cmds.extend([
             ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "ip", "-4"],
             ["/usr/local/bin/tailscale", "ip", "-4"],
@@ -44,7 +63,7 @@ def detect_tailscale_ipv4() -> str:
                 encoding="utf-8",
                 errors="replace",
                 creationflags=flags,
-                timeout=2,
+                timeout=3,
             )
             found = parse_tailscale_ipv4_from_text(out)
             if found:

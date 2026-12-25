@@ -300,6 +300,36 @@ class TestUpdaterAndMacEngineHttp(unittest.TestCase):
             finally:
                 srv.stop()
 
+    def test_late_tailscale_ip_hot_binds_automatically(self) -> None:
+        """Regression guard: if Tailscale comes up AFTER LocalAiServer.start(), watchdog binds it without restart."""
+        import ai_server as ai_srv
+
+        cfg = AppConfig(ai_port=0, allow_tailscale_api=True, macos_control_mode="mirroring")
+        eng = macos_backend.MacRemoteEngine(cfg)
+        calls = {"n": 0}
+
+        def _late_ts() -> str:
+            calls["n"] += 1
+            return "" if calls["n"] == 1 else "127.0.0.2"
+
+        with mock.patch.object(ai_srv, "detect_tailscale_ipv4", side_effect=_late_ts):
+            srv = LocalAiServer(eng, port=0, allow_tailscale=True)  # type: ignore[arg-type]
+            # Speed up watchdog wait for unit test via short timeout patch
+            orig_wait = srv._ts_stop.wait
+            srv._ts_stop.wait = lambda _t=None: orig_wait(0.05)  # type: ignore[method-assign]
+            self.assertTrue(srv.start())
+            try:
+                self.assertEqual(srv.bound_hosts, ["127.0.0.1"])
+                import time as _t
+
+                deadline = _t.monotonic() + 1.5
+                while _t.monotonic() < deadline and "127.0.0.2" not in srv.bound_hosts:
+                    _t.sleep(0.05)
+                self.assertIn("127.0.0.2", srv.bound_hosts)
+                self.assertEqual(eng._status.tailscale_ip, "127.0.0.2")
+            finally:
+                srv.stop()
+
 
 class TestPublicRepoPrivacyAudit(unittest.TestCase):
     """Hard CI guard: fails immediately if private project brands, IPs, or personal MACs appear in source."""

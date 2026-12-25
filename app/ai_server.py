@@ -7,6 +7,17 @@ import os
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import socketserver
+
+
+class _FastThreadingHTTPServer(ThreadingHTTPServer):
+    """Avoid blocking reverse-DNS socket.getfqdn() stalls when binding Tailscale/loopback IPs."""
+
+    def server_bind(self) -> None:
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = int(port)
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, urlparse
@@ -210,6 +221,9 @@ class LocalAiServer:
         self._servers: list[ThreadingHTTPServer] = []
         self._threads: list[threading.Thread] = []
         self.bound_hosts: list[str] = []
+        self._bind_lock = threading.Lock()
+        self._ts_stop = threading.Event()
+        self._ts_watch_thread: threading.Thread | None = None
         self.media_inbox = MediaInbox()
         self.studio_hub = StudioHub(engine, self.media_inbox)
         self.lan_media = LanMediaServer(self.media_inbox, studio_hub=self.studio_hub)
@@ -1133,35 +1147,71 @@ class LocalAiServer:
 
                 self._send_json(404, {"ok": False, "error": "Unknown endpoint"})
 
-        hosts = ["127.0.0.1"]
+        def _bind_host(host: str) -> bool:
+            with self._bind_lock:
+                if host in self.bound_hosts:
+                    return True
+                try:
+                    srv = _FastThreadingHTTPServer((host, self.port), Handler)
+                    srv.daemon_threads = True
+                    th = threading.Thread(target=srv.serve_forever, name=f"ipad-ai-api-{host}", daemon=True)
+                    th.start()
+                    self._servers.append(srv)
+                    self._threads.append(th)
+                    self.bound_hosts.append(host)
+                    return True
+                except OSError:
+                    return False
+
+        if not _bind_host("127.0.0.1"):
+            self.stop()
+            return False
+
         if self.allow_tailscale:
             ts_ip = detect_tailscale_ipv4()
-            if ts_ip and ts_ip not in hosts:
-                hosts.append(ts_ip)
+            if ts_ip and _bind_host(ts_ip):
+                try:
+                    engine._status.tailscale_ip = ts_ip
+                except Exception:
+                    pass
+            self._ts_stop.clear()
 
-        for host in hosts:
-            try:
-                srv = ThreadingHTTPServer((host, self.port), Handler)
-                srv.daemon_threads = True
-                th = threading.Thread(target=srv.serve_forever, name=f"ipad-ai-api-{host}", daemon=True)
-                th.start()
-                self._servers.append(srv)
-                self._threads.append(th)
-                self.bound_hosts.append(host)
-            except OSError:
-                if host == "127.0.0.1":
-                    self.stop()
-                    return False
+            def _watch_tailscale_bind() -> None:
+                while not self._ts_stop.is_set():
+                    has_ts = any(h != "127.0.0.1" for h in self.bound_hosts)
+                    if self._ts_stop.wait(15.0 if has_ts else 3.0):
+                        break
+                    if not self.allow_tailscale or not self._servers:
+                        break
+                    cand = detect_tailscale_ipv4()
+                    if cand and cand not in self.bound_hosts:
+                        if _bind_host(cand):
+                            try:
+                                engine._status.tailscale_ip = cand
+                                engine._log(f"Đã tự gắn thêm cổng API Tailscale tại {cand}:{self.port}.")
+                            except Exception:
+                                pass
+
+            self._ts_watch_thread = threading.Thread(
+                target=_watch_tailscale_bind,
+                name="ipad-ai-api-ts-watch",
+                daemon=True,
+            )
+            self._ts_watch_thread.start()
+
         return len(self._servers) > 0
 
     def stop(self) -> None:
+        self._ts_stop.set()
         self.lan_media.stop()
-        for srv in self._servers:
+        with self._bind_lock:
+            srvs = list(self._servers)
+            self._servers.clear()
+            self._threads.clear()
+            self.bound_hosts.clear()
+        for srv in srvs:
             try:
                 srv.shutdown()
                 srv.server_close()
             except Exception:
                 pass
-        self._servers.clear()
-        self._threads.clear()
-        self.bound_hosts.clear()
