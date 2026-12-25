@@ -239,6 +239,7 @@ class AppleRemoteApp(ctk.CTk):
         self.active_role = detect_app_role(self.config_data, override=self._mode_override)
         self._bridge_available, self._bridge_reason = can_run_bridge(self.config_data)
         self._icon_path = ensure_icon(APP_DIR / "ipad_remote.ico", force=False)
+        self._dock_open: bool = not bool(getattr(self.config_data, "compact_dock", True))
         self._mesh_wall_open = bool(open_mesh)
         self._fleet_nodes: list[FleetNode] = load_fleet()
         self._mesh_probe_busy = False
@@ -250,18 +251,19 @@ class AppleRemoteApp(ctk.CTk):
         role_tag = "Bridge" if self.active_role == "bridge" else (
             f"Use · {self._node_override_obj.name}" if self._node_override_obj else "Use"
         )
-        self.title(f"Apple Remote · {role_tag}")
+        self.title(f"Apple Remote v{APP_VERSION} · {role_tag}")
         self.configure(fg_color=C_BG)
-        # Start tall enough on 1080p+ displays so embedded AirPlay captures stay sharp for WinRT OCR (>=780px height)
+        # Start tall and uncluttered so embedded AirPlay captures stay full-size & crisp (>=800px height)
         try:
             sw = int(self.winfo_screenwidth() or 1920)
             sh = int(self.winfo_screenheight() or 1080)
-            win_w = min(1160, max(960, sw - 80))
-            win_h = min(980, max(820, sh - 64))
+            default_w = 1140 if self._dock_open else 760
+            win_w = min(default_w, max(640, sw - 80))
+            win_h = min(1000, max(820, sh - 56))
         except Exception:
-            win_w, win_h = 1120, 920
+            win_w, win_h = (1120 if self._dock_open else 760), 940
         self.geometry(self.config_data.window_geometry.strip() or f"{win_w}x{win_h}")
-        self.minsize(880, 660)
+        self.minsize(540, 600)
         if self.config_data.window_maximized:
             self.after(250, lambda: self.state("zoomed"))
 
@@ -365,7 +367,8 @@ class AppleRemoteApp(ctk.CTk):
         if not hasattr(self, "toast_label"):
             return
         self.toast_label.configure(text=f"  {text}  ")
-        self.toast_label.place(relx=0.33, y=72, anchor="n")
+        # Anchor cleanly inside the top header so toast NEVER covers the live mirror screen
+        self.toast_label.place(relx=0.5, y=10, anchor="n")
         self.toast_label.lift()
         if self._toast_after_id:
             try:
@@ -381,55 +384,40 @@ class AppleRemoteApp(ctk.CTk):
         self.grid_columnconfigure(1, weight=0)
         self.grid_rowconfigure(1, weight=1)
 
-        # Unified Top Header Bar
-        header = ctk.CTkFrame(self, corner_radius=14, fg_color=C_PANEL, border_width=1, border_color=("#cbd5e1", "#1e293b"))
-        header.grid(row=0, column=0, columnspan=2, padx=12, pady=(10, 8), sticky="ew")
+        # Unified Slim Top Header Bar
+        header = ctk.CTkFrame(self, corner_radius=12, fg_color=C_PANEL, border_width=1, border_color=("#cbd5e1", "#1e293b"))
+        header.grid(row=0, column=0, columnspan=2, padx=8, pady=(6, 4), sticky="ew")
         header.grid_columnconfigure(1, weight=1)
 
         if self._logo_ctk_img is not None:
-            ctk.CTkLabel(header, text="", image=self._logo_ctk_img).grid(row=0, column=0, padx=(14, 8), pady=9, sticky="w")
+            ctk.CTkLabel(header, text="", image=self._logo_ctk_img).grid(row=0, column=0, padx=(10, 6), pady=5, sticky="w")
 
         title_col = ctk.CTkFrame(header, fg_color="transparent")
-        title_col.grid(row=0, column=1, padx=(2, 10), pady=6, sticky="w")
+        title_col.grid(row=0, column=1, padx=(2, 8), pady=4, sticky="w")
         ctk.CTkLabel(
             title_col,
-            text="Apple Remote",
-            font=ctk.CTkFont(family="Segoe UI", size=19, weight="bold"),
+            text=f"Apple Remote v{APP_VERSION}",
+            font=ctk.CTkFont(family="Segoe UI", size=15, weight="bold"),
         ).pack(anchor="w")
         self.subtitle_label = ctk.CTkLabel(
             title_col,
-            text=f"{self.config_data.ipad_name} • 1 Tool duy nhất • Chế độ {'Bridge' if self.active_role == 'bridge' else 'Use'}",
-            font=ctk.CTkFont(family="Segoe UI", size=11),
+            text=f"{self.config_data.ipad_name} • {'Bridge' if self.active_role == 'bridge' else 'Use'}",
+            font=ctk.CTkFont(family="Segoe UI", size=10),
             text_color=C_MUTED,
         )
         self.subtitle_label.pack(anchor="w")
 
-        # Right Header Controls: 1-Click Mode Switcher [Bridge | Use] + Live Status Pill
+        # Right Header Controls: Minimal clutter-free bar (Studio + Update + Expand/Collapse Dock + Live Status)
         right_bar = ctk.CTkFrame(header, fg_color="transparent")
-        right_bar.grid(row=0, column=2, padx=12, pady=8, sticky="e")
-
-        self.role_switcher = ctk.CTkSegmentedButton(
-            right_bar,
-            values=["🖥 Bridge", "🌐 Use"],
-            height=30,
-            corner_radius=9,
-            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
-            selected_color="#0284c7",
-            selected_hover_color="#0369a1",
-            unselected_color=("#e2e8f0", "#1b2436"),
-            unselected_hover_color=("#cbd5e1", "#26324a"),
-            command=self._on_header_switch_role,
-        )
-        self.role_switcher.set("🖥 Bridge" if self.active_role == "bridge" else "🌐 Use")
-        self.role_switcher.pack(side="left", padx=(0, 8))
+        right_bar.grid(row=0, column=2, padx=10, pady=5, sticky="e")
 
         self.btn_studio_open = ctk.CTkButton(
             right_bar,
             text="🚀 Studio",
-            width=82,
-            height=30,
-            corner_radius=9,
-            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            width=76,
+            height=28,
+            corner_radius=8,
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
             fg_color="#0ea5e9",
             hover_color="#0284c7",
             text_color="white",
@@ -441,9 +429,9 @@ class AppleRemoteApp(ctk.CTk):
         self.btn_update = ctk.CTkButton(
             right_bar,
             text="⬆️ Update",
-            width=80,
-            height=30,
-            corner_radius=9,
+            width=76,
+            height=28,
+            corner_radius=8,
             font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
             fg_color=("#e2e8f0", "#1b2436"),
             hover_color=("#cbd5e1", "#26324a"),
@@ -452,19 +440,19 @@ class AppleRemoteApp(ctk.CTk):
         )
         self.btn_update.pack(side="left", padx=(0, 6))
 
-        self.btn_mesh_toggle = ctk.CTkButton(
+        self.btn_dock_toggle = ctk.CTkButton(
             right_bar,
-            text="🕸 Mesh",
-            width=76,
-            height=30,
-            corner_radius=9,
-            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
-            fg_color="#7c3aed" if self._mesh_wall_open else ("#e2e8f0", "#1b2436"),
-            hover_color="#6d28d9",
-            text_color="white" if self._mesh_wall_open else ("gray10", "#e2e8f0"),
-            command=self._on_toggle_mesh_wall,
+            text="◀ Gọn" if self._dock_open else "⚙️ Bảng",
+            width=74,
+            height=28,
+            corner_radius=8,
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            fg_color="#0284c7" if self._dock_open else ("#e2e8f0", "#1b2436"),
+            hover_color="#0369a1" if self._dock_open else ("#cbd5e1", "#26324a"),
+            text_color="white" if self._dock_open else ("gray10", "#e2e8f0"),
+            command=self._on_toggle_dock,
         )
-        self.btn_mesh_toggle.pack(side="left", padx=(0, 10))
+        self.btn_dock_toggle.pack(side="left", padx=(0, 8))
 
         self.conn_pill = ctk.CTkLabel(
             right_bar,
@@ -473,19 +461,55 @@ class AppleRemoteApp(ctk.CTk):
             corner_radius=12,
             fg_color=("#cbd5e1", "#1e293b"),
             text_color=("#0f172a", "#e2e8f0"),
-            padx=12,
-            pady=5,
+            padx=10,
+            pady=4,
         )
         self.conn_pill.pack(side="left")
 
-        # LEFT PANEL: Live Bezel Screen Stage (expands)
+        # LEFT PANEL: Live Bezel Screen Stage (expands full width when dock is collapsed)
         self._build_screen_stage()
 
-        # RIGHT PANEL: Tabbed Control Dock (fixed sleek width)
+        # RIGHT PANEL: Collapsible Control Dock (hidden by default for clean full-size mirror)
+        self.dock_frame = ctk.CTkFrame(self, fg_color="transparent")
+        self.dock_frame.grid_columnconfigure(0, weight=1)
+        self.dock_frame.grid_rowconfigure(1, weight=1)
+
+        dock_top = ctk.CTkFrame(self.dock_frame, fg_color="transparent")
+        dock_top.grid(row=0, column=0, padx=0, pady=(0, 6), sticky="ew")
+
+        self.role_switcher = ctk.CTkSegmentedButton(
+            dock_top,
+            values=["🖥 Bridge", "🌐 Use"],
+            height=28,
+            corner_radius=8,
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            selected_color="#0284c7",
+            selected_hover_color="#0369a1",
+            unselected_color=("#e2e8f0", "#1b2436"),
+            unselected_hover_color=("#cbd5e1", "#26324a"),
+            command=self._on_header_switch_role,
+        )
+        self.role_switcher.set("🖥 Bridge" if self.active_role == "bridge" else "🌐 Use")
+        self.role_switcher.pack(side="left", fill="x", expand=True, padx=(0, 6))
+
+        self.btn_mesh_toggle = ctk.CTkButton(
+            dock_top,
+            text="🕸 Mesh",
+            width=74,
+            height=28,
+            corner_radius=8,
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            fg_color="#7c3aed" if self._mesh_wall_open else ("#e2e8f0", "#1b2436"),
+            hover_color="#6d28d9",
+            text_color="white" if self._mesh_wall_open else ("gray10", "#e2e8f0"),
+            command=self._on_toggle_mesh_wall,
+        )
+        self.btn_mesh_toggle.pack(side="right")
+
         self.tabs = ctk.CTkTabview(
-            self,
-            width=392,
-            corner_radius=14,
+            self.dock_frame,
+            width=376,
+            corner_radius=12,
             fg_color=C_PANEL,
             segmented_button_fg_color=("#e2e8f0", "#0f1522"),
             segmented_button_selected_color="#0284c7",
@@ -493,7 +517,7 @@ class AppleRemoteApp(ctk.CTk):
             border_width=1,
             border_color=("#cbd5e1", "#1e293b"),
         )
-        self.tabs.grid(row=1, column=1, padx=(6, 12), pady=(0, 12), sticky="nsew")
+        self.tabs.grid(row=1, column=0, sticky="nsew")
         self.tab_ctrl = self.tabs.add("Điều khiển")
         self.tab_mesh = self.tabs.add("Mạng lưới")
         self.tab_settings = self.tabs.add("Cài đặt")
@@ -504,55 +528,86 @@ class AppleRemoteApp(ctk.CTk):
         self._build_settings_tab()
         self._build_help_tab()
 
-        # Floating Toast Notification
+        if self._dock_open:
+            self.dock_frame.grid(row=1, column=1, padx=(4, 8), pady=(0, 8), sticky="nsew")
+        else:
+            self.dock_frame.grid_remove()
+
+        # Floating Toast Notification (anchored in header, never over screen)
         self.toast_label = ctk.CTkLabel(
             self,
             text="",
-            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
-            corner_radius=16,
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            corner_radius=14,
             fg_color="#0f172a",
             text_color="#e0f2fe",
-            padx=14,
-            pady=6,
+            padx=12,
+            pady=5,
         )
 
     def _build_screen_stage(self) -> None:
         stage_card = ctk.CTkFrame(
             self,
-            corner_radius=14,
+            corner_radius=12,
             fg_color=C_PANEL,
             border_width=1,
             border_color=("#cbd5e1", "#1e293b"),
         )
-        stage_card.grid(row=1, column=0, padx=(12, 6), pady=(0, 12), sticky="nsew")
+        stage_card.grid(
+            row=1,
+            column=0,
+            columnspan=(1 if self._dock_open else 2),
+            padx=((8, 4) if self._dock_open else 8),
+            pady=(0, 8),
+            sticky="nsew",
+        )
         stage_card.grid_columnconfigure(0, weight=1)
         stage_card.grid_rowconfigure(1, weight=1)
 
-        # Mini toolbar above bezel
-        bar = ctk.CTkFrame(stage_card, corner_radius=10, fg_color=C_CARD)
-        bar.grid(row=0, column=0, padx=10, pady=(10, 6), sticky="ew")
+        # Compact mini toolbar above bezel (zero clutter, zero screen overlap)
+        bar = ctk.CTkFrame(stage_card, corner_radius=9, fg_color=C_CARD)
+        bar.grid(row=0, column=0, padx=6, pady=(6, 4), sticky="ew")
         bar.grid_columnconfigure(0, weight=1)
 
         self.stage_info = ctk.CTkLabel(
             bar,
             text="📱 Đang chờ màn hình...",
-            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
             text_color=("gray15", "#e2e8f0"),
             anchor="w",
         )
-        self.stage_info.grid(row=0, column=0, padx=10, pady=6, sticky="w")
+        self.stage_info.grid(row=0, column=0, padx=8, pady=4, sticky="w")
 
         mini_btns = ctk.CTkFrame(bar, fg_color="transparent")
-        mini_btns.grid(row=0, column=1, padx=6, pady=4, sticky="e")
+        mini_btns.grid(row=0, column=1, padx=4, pady=3, sticky="e")
+
+        if not (self.active_role == "bridge" and sys.platform == "win32"):
+            self.coord_hud = ctk.CTkLabel(
+                mini_btns,
+                text="",
+                font=ctk.CTkFont(family="Consolas", size=10),
+                text_color="#7dd3fc",
+                padx=4,
+            )
+            self.coord_hud.pack(side="left", padx=(0, 4))
+        else:
+            self.coord_hud = None
+
+        self.btn_stage_power = ctk.CTkButton(
+            mini_btns, text="🔋 Sạc", width=62, height=25, corner_radius=7,
+            fg_color=C_BTN, hover_color=C_BTN_HOVER, text_color=("gray10", "white"),
+            font=ctk.CTkFont(size=11, weight="bold"), command=self._on_toggle_power_quick,
+        )
+        self.btn_stage_power.pack(side="left", padx=2)
 
         ctk.CTkButton(
-            mini_btns, text="🏠 Home", width=70, height=27, corner_radius=8,
+            mini_btns, text="🏠 Home", width=64, height=25, corner_radius=7,
             fg_color=C_BTN, hover_color=C_BTN_HOVER, text_color=("gray10", "white"),
             font=ctk.CTkFont(size=11, weight="bold"), command=self.engine.send_home,
         ).pack(side="left", padx=2)
 
         ctk.CTkButton(
-            mini_btns, text="🔄 Reset", width=74, height=27, corner_radius=8,
+            mini_btns, text="🔄 Reset", width=66, height=25, corner_radius=7,
             fg_color="#0e7490", hover_color="#155e75",
             font=ctk.CTkFont(size=11, weight="bold"),
             command=lambda: self.engine.restart_airplay("Nút Reset AirPlay trên toolbar"),
@@ -562,9 +617,9 @@ class AppleRemoteApp(ctk.CTk):
             self.btn_embed_toggle = ctk.CTkButton(
                 mini_btns,
                 text="🪟 Tách" if self.config_data.embed_screen else "📥 Gộp",
-                width=68,
-                height=27,
-                corner_radius=8,
+                width=60,
+                height=25,
+                corner_radius=7,
                 fg_color=C_BTN,
                 hover_color=C_BTN_HOVER,
                 text_color=("gray10", "white"),
@@ -578,9 +633,9 @@ class AppleRemoteApp(ctk.CTk):
             self.btn_stage_grid = ctk.CTkButton(
                 mini_btns,
                 text="⊞ Lưới",
-                width=66,
-                height=27,
-                corner_radius=8,
+                width=58,
+                height=25,
+                corner_radius=7,
                 fg_color=C_BTN,
                 hover_color=C_BTN_HOVER,
                 text_color=("gray10", "white"),
@@ -589,31 +644,30 @@ class AppleRemoteApp(ctk.CTk):
             )
             self.btn_stage_grid.pack(side="left", padx=2)
 
-        # Device Bezel Stage
+        # Device Bezel Stage (minimal padding for maximum capture resolution)
         self.stage_card = stage_card
         self.screen_outer = ctk.CTkFrame(
             stage_card,
-            corner_radius=16,
+            corner_radius=12,
             fg_color="#05070c",
-            border_width=2,
+            border_width=1,
             border_color=("#cbd5e1", "#1e293b"),
         )
-        self.screen_outer.grid(row=1, column=0, padx=10, pady=(0, 10), sticky="nsew")
+        self.screen_outer.grid(row=1, column=0, padx=6, pady=(0, 6), sticky="nsew")
         self.screen_outer.grid_columnconfigure(0, weight=1)
         self.screen_outer.grid_rowconfigure(0, weight=1)
 
         if self.active_role == "bridge" and sys.platform == "win32":
             self.screen_host = tk.Frame(self.screen_outer, bg="#05070c", highlightthickness=0, bd=0)
-            self.screen_host.grid(row=0, column=0, sticky="nsew", padx=6, pady=6)
+            self.screen_host.grid(row=0, column=0, sticky="nsew", padx=2, pady=2)
             self.screen_host.bind("<Configure>", lambda _e: self._layout_embedded_hwnd(force=True))
             self.remote_canvas = None
-            self.coord_hud = None
         else:
             self.screen_host = None
             self.remote_canvas = tk.Canvas(
                 self.screen_outer, bg="#05070c", highlightthickness=0, bd=0, cursor="crosshair"
             )
-            self.remote_canvas.grid(row=0, column=0, sticky="nsew", padx=6, pady=6)
+            self.remote_canvas.grid(row=0, column=0, sticky="nsew", padx=2, pady=2)
             self.remote_canvas.bind("<Motion>", self._on_canvas_motion)
             self.remote_canvas.bind("<ButtonPress-1>", self._on_canvas_down)
             self.remote_canvas.bind("<B1-Motion>", self._on_canvas_drag)
@@ -621,18 +675,6 @@ class AppleRemoteApp(ctk.CTk):
             self.remote_canvas.bind("<ButtonPress-3>", self._on_canvas_right_click)
             self.remote_canvas.bind("<MouseWheel>", self._on_canvas_wheel)
             self.remote_canvas.bind("<Configure>", lambda _e: self._redraw_remote_canvas(force_resize=True))
-
-            self.coord_hud = ctk.CTkLabel(
-                self.screen_outer,
-                text="x=0.500 y=0.500",
-                font=ctk.CTkFont(family="Consolas", size=11),
-                corner_radius=10,
-                fg_color="#0f172a",
-                text_color="#7dd3fc",
-                padx=8,
-                pady=2,
-            )
-            self.coord_hud.place(x=16, rely=1.0, y=-16, anchor="sw")
 
         # Standby / Waiting Overlay
         self.placeholder = ctk.CTkFrame(
@@ -1045,29 +1087,69 @@ class AppleRemoteApp(ctk.CTk):
         res = launch_windows_mini_app(url)
         self._show_toast(f"Đang mở Apple Remote Studio ({res.get('mode', 'app')})!", 2200)
 
+    def _on_toggle_dock(self) -> None:
+        self._set_dock_open(not self._dock_open)
+
+    def _set_dock_open(self, open_flag: bool) -> None:
+        self._dock_open = bool(open_flag)
+        self.config_data.compact_dock = not self._dock_open
+        try:
+            self.config_data.save()
+        except Exception:
+            pass
+        if self._dock_open:
+            self.btn_dock_toggle.configure(text="◀ Gọn", fg_color="#0284c7", hover_color="#0369a1", text_color="white")
+            self.dock_frame.grid(row=1, column=1, padx=(4, 8), pady=(0, 8), sticky="nsew")
+        else:
+            self.btn_dock_toggle.configure(
+                text="⚙️ Bảng", fg_color=("#e2e8f0", "#1b2436"), hover_color=("#cbd5e1", "#26324a"), text_color=("gray10", "#e2e8f0")
+            )
+            self.dock_frame.grid_remove()
+        col_span = 1 if self._dock_open else 2
+        pad_x = (8, 4) if self._dock_open else 8
+        if self._mesh_wall_open and hasattr(self, "mesh_stage") and self.mesh_stage is not None:
+            self.mesh_stage.grid(row=1, column=0, columnspan=col_span, padx=pad_x, pady=(0, 8), sticky="nsew")
+        else:
+            self.stage_card.grid(row=1, column=0, columnspan=col_span, padx=pad_x, pady=(0, 8), sticky="nsew")
+        self.after(
+            30,
+            lambda: self._layout_embedded_hwnd(force=True)
+            if (self.active_role == "bridge" and sys.platform == "win32")
+            else self._redraw_remote_canvas(force_resize=True),
+        )
+
+    def _on_toggle_power_quick(self) -> None:
+        st = self.engine.get_status()
+        if st.mode == "charging":
+            self._on_quick_connect()
+        else:
+            self._on_charge_mode()
+
     def _on_toggle_mesh_wall(self) -> None:
         self._set_mesh_wall(not self._mesh_wall_open)
 
     def _set_mesh_wall(self, open_flag: bool) -> None:
         self._mesh_wall_open = bool(open_flag)
         self._build_mesh_stage_overlay()
+        col_span = 1 if self._dock_open else 2
+        pad_x = (8, 4) if self._dock_open else 8
         if self._mesh_wall_open:
             self.btn_mesh_toggle.configure(fg_color="#7c3aed", text_color="white")
             # Hide embedded D3D11 window cleanly WITHOUT stopping local Bridge AirPlay!
-            if self._embedded_hwnd and _user32.IsWindow(self._embedded_hwnd):
+            if sys.platform == "win32" and _user32 is not None and self._embedded_hwnd and _user32.IsWindow(self._embedded_hwnd):
                 try:
                     _user32.ShowWindow(self._embedded_hwnd, 0)  # SW_HIDE
                 except Exception:
                     pass
             self.stage_card.grid_remove()
-            self.mesh_stage.grid(row=1, column=0, padx=(12, 6), pady=(0, 12), sticky="nsew")
+            self.mesh_stage.grid(row=1, column=0, columnspan=col_span, padx=pad_x, pady=(0, 8), sticky="nsew")
             self._refresh_fleet_async()
             self._schedule_mesh_poll()
         else:
             self.btn_mesh_toggle.configure(fg_color=("#e2e8f0", "#1b2436"), text_color=("gray10", "#e2e8f0"))
             self.mesh_stage.grid_remove()
-            self.stage_card.grid(row=1, column=0, padx=(12, 6), pady=(0, 12), sticky="nsew")
-            if self._embedded_hwnd and _user32.IsWindow(self._embedded_hwnd):
+            self.stage_card.grid(row=1, column=0, columnspan=col_span, padx=pad_x, pady=(0, 8), sticky="nsew")
+            if sys.platform == "win32" and _user32 is not None and self._embedded_hwnd and _user32.IsWindow(self._embedded_hwnd):
                 try:
                     _user32.ShowWindow(self._embedded_hwnd, 5)  # SW_SHOW
                     self._layout_embedded_hwnd(force=True)
@@ -1728,7 +1810,7 @@ class AppleRemoteApp(ctk.CTk):
             vw, vh = (float(p) for p in vsize_str.lower().split("x", 1))
         except Exception:
             vw, vh = 500.0, 1080.0
-        pad = 10
+        pad = 2
         avail_w = max(40.0, phys_w - pad * 2)
         avail_h = max(40.0, phys_h - pad * 2)
         scale = min(avail_w / vw, avail_h / vh)
@@ -2189,6 +2271,7 @@ class AppleRemoteApp(ctk.CTk):
                     )
                 self.stage_info.configure(text=f"🌐 Use ({st.connection_via or 'Connecting'}) • Chờ AirPlay")
             else:
+                self.placeholder.place_forget()
                 self.stage_info.configure(
                     text=f"🌐 {st.ipad_model or self.config_data.ipad_name} ({st.video_size}) • {st.input_mode_active} • {st.connection_via}"
                 )
@@ -2202,6 +2285,7 @@ class AppleRemoteApp(ctk.CTk):
         except Exception:
             pass
         if self.config_data.embed_screen and hwnd and not is_minimized and not self._mesh_wall_open:
+            self.placeholder.place_forget()
             if hwnd != self._embedded_hwnd:
                 self._embed_uxplay_hwnd(hwnd)
             else:
@@ -2254,9 +2338,13 @@ class AppleRemoteApp(ctk.CTk):
         if st.mode == "remote":
             self.btn_connect.configure(fg_color="#15803d", hover_color="#166534")
             self.btn_charge.configure(fg_color=C_BTN, hover_color=C_BTN_HOVER, text_color=("gray10", "#cbd5e1"))
+            if hasattr(self, "btn_stage_power"):
+                self.btn_stage_power.configure(text="🔋 Sạc", fg_color=C_BTN, hover_color=C_BTN_HOVER, text_color=("gray10", "white"))
         else:
             self.btn_connect.configure(fg_color="#0284c7", hover_color="#0369a1")
             self.btn_charge.configure(fg_color="#b45309", hover_color="#92400e", text_color="white")
+            if hasattr(self, "btn_stage_power"):
+                self.btn_stage_power.configure(text="🟢 Bật", fg_color="#15803d", hover_color="#166534", text_color="white")
 
         # Banner
         banner_colors = {

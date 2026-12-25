@@ -6,7 +6,7 @@ import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-APP_VERSION = "6.1.3"
+APP_VERSION = "6.1.4"
 DEFAULT_GITHUB_REPO = "blu3windy/apple-remote-studio"
 
 
@@ -224,6 +224,7 @@ class AppConfig:
     landscape_rot: int = 90
     auto_resize_window: bool = True
     embed_screen: bool = True
+    compact_dock: bool = True
     window_maximized: bool = False
     window_geometry: str = ""
     low_latency_gpu: bool = True
